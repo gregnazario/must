@@ -80,6 +80,10 @@ pub struct Recipe {
     pub includes: Vec<String>,
     #[serde(default)]
     pub link_libs: Vec<String>,
+    #[serde(default)]
+    pub cflags: Vec<String>,
+    #[serde(default)]
+    pub static_lib: Option<bool>,
     // docker-build / docker-push fields
     #[serde(default)]
     pub image: Option<String>,
@@ -256,6 +260,8 @@ mod tests {
             features: vec![],
             ldflags: None,
             build_tags: Vec::new(),
+            cflags: Vec::new(),
+            static_lib: None,
             sources: vec![],
             includes: vec![],
             link_libs: vec![],

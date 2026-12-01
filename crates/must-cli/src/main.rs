@@ -1420,7 +1420,7 @@ fn wire_recipes(
                     sources: recipe_cfg.sources.clone(),
                     includes: recipe_cfg.includes.clone(),
                     link_libs: recipe_cfg.link_libs.clone(),
-                    cflags: Vec::new(),
+                    cflags: recipe_cfg.cflags.clone(),
                     env,
                     cross: recipe_cfg.cross.clone(),
                 };
@@ -1433,10 +1433,10 @@ fn wire_recipes(
                     sources: recipe_cfg.sources.clone(),
                     includes: recipe_cfg.includes.clone(),
                     link_libs: recipe_cfg.link_libs.clone(),
-                    cflags: Vec::new(),
+                    cflags: recipe_cfg.cflags.clone(),
                     env,
                     cross: recipe_cfg.cross.clone(),
-                    static_lib: true, // default to static; could be from config in future
+                    static_lib: recipe_cfg.static_lib.unwrap_or(true),
                 };
                 recipe_map.insert(name.clone(), Arc::new(r));
             }
@@ -2008,8 +2008,13 @@ async fn execute_recipes(
             save_build_manifest(&project_root, &report, target, profile);
         } else {
             for result in &report.results {
-                if result.success && !result.stdout.is_empty() {
-                    println!("  {}: {}", result.recipe_name, result.stdout.trim());
+                if !result.success {
+                    continue;
+                }
+                for line in result.stdout.lines().map(str::trim) {
+                    if !line.is_empty() {
+                        println!("  {}: {line}", result.recipe_name);
+                    }
                 }
             }
         }
@@ -3255,6 +3260,8 @@ mod tests {
             features: vec![],
             ldflags: None,
             build_tags: Vec::new(),
+            cflags: Vec::new(),
+            static_lib: None,
             sources: vec![],
             includes: vec![],
             link_libs: vec![],

@@ -653,6 +653,58 @@ build_tags = ["integration", "cgo"]
 }
 
 #[test]
+fn test_c_cflags_reach_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "ctest"
+
+[recipe.app]
+type = "c-bin"
+sources = ["src/main.c"]
+cflags = ["-O2", "-Wall"]
+"#,
+        "app",
+    );
+    assert!(
+        stdout.contains("-O2 -Wall -o "),
+        "cflags should be passed to the compiler\nstdout: {stdout}"
+    );
+}
+
+#[test]
+fn test_c_lib_static_lib_selects_the_library_type() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mustfile = r#"[project]
+name = "ctest"
+
+[recipe.mylib]
+type = "c-lib"
+sources = ["src/lib.c"]
+static_lib = {static_lib}
+"#;
+    let shared = dry_run(
+        dir.path(),
+        &mustfile.replace("{static_lib}", "false"),
+        "mylib",
+    );
+    assert!(
+        shared.contains("[dry-run] cc -shared -fPIC ") && shared.contains("-o build/libmylib.so"),
+        "static_lib = false should build a shared library\n{shared}"
+    );
+    let default = dry_run(
+        dir.path(),
+        &mustfile.replace("{static_lib}", "true"),
+        "mylib",
+    );
+    assert!(
+        default.contains("[dry-run] ar rcs ") && default.contains("libmylib.a"),
+        "static_lib = true should build a static library\n{default}"
+    );
+}
+
+#[test]
 fn test_multi_target_expansion() {
     let dir = tempfile::TempDir::new().unwrap();
     let root = dir.path();

@@ -329,6 +329,8 @@ fn make_bridge_recipe(tool: &BridgeTool, target: &str) -> Recipe {
         features: vec![],
         ldflags: None,
         build_tags: Vec::new(),
+        cflags: Vec::new(),
+        static_lib: None,
         sources: vec![],
         includes: vec![],
         link_libs: vec![],
