@@ -1396,7 +1396,7 @@ fn wire_recipes(
                         .unwrap_or_else(|| ".".to_string()),
                     deps: recipe_cfg.deps.clone(),
                     ldflags: recipe_cfg.ldflags.as_deref().map(expand),
-                    build_tags: Vec::new(),
+                    build_tags: recipe_cfg.build_tags.clone(),
                     env,
                 };
                 recipe_map.insert(name.clone(), Arc::new(r));
@@ -3254,6 +3254,7 @@ mod tests {
             package: None,
             features: vec![],
             ldflags: None,
+            build_tags: Vec::new(),
             sources: vec![],
             includes: vec![],
             link_libs: vec![],

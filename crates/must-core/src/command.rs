@@ -197,6 +197,21 @@ pub fn write_executable(path: &Path, contents: &[u8]) -> Result<()> {
     std::fs::set_permissions(path, permissions).map_err(Error::Io)
 }
 
+/// Join an argument list for display, quoting arguments that are empty or
+/// contain whitespace.
+pub fn display_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.is_empty() || arg.contains(char::is_whitespace) {
+                format!("{arg:?}")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +328,12 @@ mod tests {
             drop(stop_tx);
             thread.join().unwrap();
         }
+    }
+
+    #[test]
+    fn display_args_quotes_only_arguments_with_spaces() {
+        let args = ["build", "-ldflags", "-s -w", ".", ""].map(String::from);
+        assert_eq!(display_args(&args), "build -ldflags \"-s -w\" . \"\"");
     }
 
     #[test]

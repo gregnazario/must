@@ -71,6 +71,8 @@ pub struct Recipe {
     // go-bin / go-test fields
     #[serde(default)]
     pub ldflags: Option<String>,
+    #[serde(default)]
+    pub build_tags: Vec<String>,
     // c-bin / c-lib fields
     #[serde(default)]
     pub sources: Vec<String>,
@@ -253,6 +255,7 @@ mod tests {
             package: None,
             features: vec![],
             ldflags: None,
+            build_tags: Vec::new(),
             sources: vec![],
             includes: vec![],
             link_libs: vec![],

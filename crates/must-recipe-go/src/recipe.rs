@@ -1,6 +1,7 @@
 use must_cache::hash::compute_hash;
 use must_core::{
-    BuildContext, CacheKey, CacheStrategy, Error, Recipe, RecipeOutput, Result, run_command,
+    BuildContext, CacheKey, CacheStrategy, Error, Recipe, RecipeOutput, Result, display_args,
+    run_command,
 };
 use must_toolchain::{Triple, go_cross_env, go_install_hint, go_installed};
 use std::collections::{BTreeMap, HashMap};
@@ -126,6 +127,20 @@ impl GoBinRecipe {
         m.insert("tags".to_string(), self.build_tags.join(","));
         m
     }
+
+    fn args(&self) -> Vec<String> {
+        let mut args: Vec<String> = vec!["build".to_string()];
+        if !self.build_tags.is_empty() {
+            args.push("-tags".to_string());
+            args.push(self.build_tags.join(","));
+        }
+        if let Some(flags) = &self.ldflags {
+            args.push("-ldflags".to_string());
+            args.push(flags.clone());
+        }
+        args.push(self.package.clone());
+        args
+    }
 }
 
 impl Recipe for GoBinRecipe {
@@ -172,7 +187,7 @@ impl Recipe for GoBinRecipe {
                 recipe_name: self.name.clone(),
                 from_cache: false,
                 outputs: Vec::new(),
-                stdout: format!("[dry-run] go build {}", self.package),
+                stdout: format!("[dry-run] go {}", display_args(&self.args())),
                 stderr: String::new(),
                 duration_ms: 0,
             });
@@ -186,27 +201,13 @@ impl Recipe for GoBinRecipe {
             });
         }
 
-        // Build argument list: go build [-tags <t>] [-ldflags <f>] <package>
-        let mut args: Vec<String> = vec!["build".to_string()];
-
-        if !self.build_tags.is_empty() {
-            args.push("-tags".to_string());
-            args.push(self.build_tags.join(","));
-        }
-
-        if let Some(ref flags) = self.ldflags {
-            args.push("-ldflags".to_string());
-            args.push(flags.clone());
-        }
-
-        args.push(self.package.clone());
-
         // Collect extra env: recipe env + cross-compile env
         let mut extra_env: HashMap<String, String> = self.env.clone();
         for (k, v) in go_cross_env(&triple) {
             extra_env.insert(k, v);
         }
 
+        let args = self.args();
         let args_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut result = run_go(&args_refs, ctx, &extra_env)?;
         result.recipe_name = self.name.clone();
@@ -264,13 +265,6 @@ impl Recipe for GoTestRecipe {
     }
 
     fn execute(&self, ctx: &BuildContext) -> Result<RecipeOutput> {
-        if !go_installed() {
-            return Err(Error::ToolchainNotFound {
-                target: ctx.target.clone(),
-                hint: go_install_hint(),
-            });
-        }
-
         if ctx.dry_run {
             return Ok(RecipeOutput {
                 recipe_name: self.name.clone(),
@@ -279,6 +273,13 @@ impl Recipe for GoTestRecipe {
                 stdout: format!("[dry-run] go test {}", self.package),
                 stderr: String::new(),
                 duration_ms: 0,
+            });
+        }
+
+        if !go_installed() {
+            return Err(Error::ToolchainNotFound {
+                target: ctx.target.clone(),
+                hint: go_install_hint(),
             });
         }
 
@@ -413,8 +414,22 @@ mod tests {
         let mut ctx = make_build_context();
         ctx.dry_run = true;
         let out = recipe.execute(&ctx).unwrap();
-        assert!(out.stdout.contains("dry-run"));
+        assert_eq!(out.stdout, "[dry-run] go build ./cmd/server");
         assert_eq!(out.duration_ms, 0);
+    }
+
+    #[test]
+    fn test_go_bin_dry_run_shows_tags_and_ldflags() {
+        let mut recipe = GoBinRecipe::new("my-bin", ".");
+        recipe.build_tags = vec!["integration".to_string(), "cgo".to_string()];
+        recipe.ldflags = Some("-s -w".to_string());
+        let mut ctx = make_build_context();
+        ctx.dry_run = true;
+        let out = recipe.execute(&ctx).unwrap();
+        assert_eq!(
+            out.stdout,
+            "[dry-run] go build -tags integration,cgo -ldflags \"-s -w\" ."
+        );
     }
 
     #[test]
@@ -422,14 +437,9 @@ mod tests {
         let recipe = GoTestRecipe::new("my-tests", "./...");
         let mut ctx = make_build_context();
         ctx.dry_run = true;
-        match recipe.execute(&ctx) {
-            Ok(out) => {
-                assert!(out.stdout.contains("dry-run"));
-                assert_eq!(out.duration_ms, 0);
-            }
-            Err(Error::ToolchainNotFound { .. }) => {} // go not installed — acceptable
-            Err(e) => panic!("unexpected error: {e:?}"),
-        }
+        let out = recipe.execute(&ctx).unwrap();
+        assert_eq!(out.stdout, "[dry-run] go test ./...");
+        assert_eq!(out.duration_ms, 0);
     }
 
     #[test]

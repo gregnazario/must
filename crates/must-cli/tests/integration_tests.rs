@@ -610,6 +610,48 @@ package = "."
     assert!(status.success(), "go-bin build should succeed");
 }
 
+fn dry_run(root: &std::path::Path, mustfile: &str, recipe: &str) -> String {
+    std::fs::write(root.join("Mustfile.toml"), mustfile).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "--dry-run",
+            recipe,
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "dry run of '{recipe}' should exit 0\n{text}"
+    );
+    text
+}
+
+#[test]
+fn test_go_build_tags_reach_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "gotest"
+
+[recipe.build]
+type = "go-bin"
+package = "."
+build_tags = ["integration", "cgo"]
+"#,
+        "build",
+    );
+    assert!(
+        stdout.contains("[dry-run] go build -tags integration,cgo ."),
+        "build_tags should be passed to go\nstdout: {stdout}"
+    );
+}
+
 #[test]
 fn test_multi_target_expansion() {
     let dir = tempfile::TempDir::new().unwrap();
