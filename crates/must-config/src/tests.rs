@@ -828,6 +828,63 @@ type = "npm"
 }
 
 #[test]
+fn test_validation_npm_accepts_npm_script() {
+    let cfg = parse(
+        r#"
+[project]
+name = "test"
+
+[recipe.build]
+type = "npm"
+npm_script = "build"
+workdir = "packages/api"
+"#,
+    );
+    assert!(validate(&cfg, Path::new("Mustfile.toml")).is_ok());
+    let recipe = &cfg.recipe["build"];
+    assert_eq!(recipe.npm_script.as_deref(), Some("build"));
+    assert_eq!(recipe.workdir.as_deref(), Some("packages/api"));
+}
+
+#[test]
+fn test_validation_npm_missing_script_names_both_keys() {
+    let cfg = parse(
+        r#"
+[project]
+name = "test"
+
+[recipe.build]
+type = "npm"
+"#,
+    );
+    let msg = validate(&cfg, Path::new("Mustfile.toml"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        msg.contains("'npm_script' or 'script'"),
+        "should name both keys: {msg}"
+    );
+}
+
+#[test]
+fn test_validation_error_names_the_file() {
+    let cfg = parse(
+        r#"
+[project]
+name = "test"
+
+[recipe.build]
+type = "py-bin"
+"#,
+    );
+    let err = validate(&cfg, Path::new("Mustfile.toml")).unwrap_err();
+    match err {
+        must_core::Error::Config { path, .. } => assert_eq!(path, Path::new("Mustfile.toml")),
+        other => panic!("expected a config error, got {other:?}"),
+    }
+}
+
+#[test]
 fn test_validation_py_bin_missing_package() {
     let cfg = parse(
         r#"

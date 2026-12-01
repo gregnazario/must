@@ -674,6 +674,48 @@ context = "docker"
 }
 
 #[test]
+fn test_npm_recipe_accepts_the_documented_keys() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "web"
+
+[recipe.bundle]
+type = "npm"
+npm_script = "build"
+workdir = "packages/api"
+"#,
+        "bundle",
+    );
+    assert!(
+        stdout.contains("[dry-run] npm run build (in packages/api)"),
+        "npm_script and workdir should reach npm\nstdout: {stdout}"
+    );
+}
+
+#[test]
+fn test_npm_recipe_still_accepts_script() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "web"
+
+[recipe.bundle]
+type = "npm"
+script = "build"
+package = "packages/api"
+"#,
+        "bundle",
+    );
+    assert!(
+        stdout.contains("[dry-run] npm run build (in packages/api)"),
+        "script and package should keep working for npm\nstdout: {stdout}"
+    );
+}
+
+#[test]
 fn test_c_cflags_reach_the_command() {
     let dir = tempfile::TempDir::new().unwrap();
     let stdout = dry_run(

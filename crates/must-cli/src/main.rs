@@ -1477,19 +1477,18 @@ fn wire_recipes(
                 recipe_map.insert(name.clone(), Arc::new(r));
             }
             RecipeType::Npm => {
-                let mut r = NpmRecipe::new(
-                    name.clone(),
-                    expand(
-                        &recipe_cfg
-                            .resolved_script()
-                            .cloned()
-                            .unwrap_or_else(|| name.clone()),
-                    ),
-                );
+                let script = recipe_cfg
+                    .npm_script
+                    .as_deref()
+                    .or_else(|| recipe_cfg.resolved_script().map(String::as_str))
+                    .unwrap_or(name.as_str());
+                let mut r = NpmRecipe::new(name.clone(), expand(script));
                 r.deps = recipe_cfg.deps.clone();
                 r.workdir = recipe_cfg
-                    .package
-                    .clone()
+                    .workdir
+                    .as_deref()
+                    .or(recipe_cfg.package.as_deref())
+                    .map(expand)
                     .unwrap_or_else(|| ".".to_string());
                 r.env = env;
                 recipe_map.insert(name.clone(), Arc::new(r));
@@ -3265,6 +3264,8 @@ mod tests {
             cflags: Vec::new(),
             static_lib: None,
             context: None,
+            npm_script: None,
+            workdir: None,
             sources: vec![],
             includes: vec![],
             link_libs: vec![],

@@ -103,6 +103,10 @@ pub struct Recipe {
     pub sha256: Option<String>,
     #[serde(default, alias = "output")]
     pub output_path: Option<String>,
+    #[serde(default)]
+    pub npm_script: Option<String>,
+    #[serde(default)]
+    pub workdir: Option<String>,
 }
 
 impl Recipe {
@@ -265,6 +269,8 @@ mod tests {
             cflags: Vec::new(),
             static_lib: None,
             context: None,
+            npm_script: None,
+            workdir: None,
             sources: vec![],
             includes: vec![],
             link_libs: vec![],
