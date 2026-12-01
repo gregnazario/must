@@ -9,8 +9,6 @@
         "go-test",
         "c-bin",
         "c-lib",
-        "cpp-bin",
-        "cpp-lib",
         "ts-bin",
         "ts-check",
         "ts-lint",
@@ -47,29 +45,39 @@
     ];
     const REQUIRED_FIELDS = {
         shell: ["script"],
-        "rust-bin": ["package"],
-        "rust-lib": ["package"],
-        "go-bin": ["package"],
-        "c-bin": ["sources"],
-        "cpp-bin": ["sources"],
-        "ts-bin": ["package"],
-        "py-bin": ["package"],
-        "zig-bin": ["package"],
-        "java-bin": ["package"],
-        "kotlin-bin": ["package"],
-        "swift-bin": ["package"],
-        "dotnet-build": ["package"],
-        "ruby-bin": ["package"],
-        "dart-bin": ["package"],
-        "elixir-build": ["package"],
-        "flutter-build": ["package"],
-        "nim-bin": ["package"],
+        bridge: ["script"],
+        "precompiled-bin": ["url"],
+        plugin: ["plugin"],
         "docker-build": ["image"],
         "docker-push": ["image"],
-        "precompiled-bin": ["url"],
-        bridge: ["script"],
-        plugin: ["plugin"],
+        "c-bin": ["sources"],
+        "c-lib": ["sources"],
     };
+    const PACKAGE_TYPES = [
+        "rust-bin", "rust-lib", "rust-test",
+        "go-bin", "go-test",
+        "ts-bin", "ts-check", "ts-lint",
+        "py-bin", "py-test", "py-lint",
+        "zig-bin", "zig-test",
+        "java-bin", "java-test",
+        "kotlin-bin", "kotlin-test",
+        "swift-bin", "swift-test",
+        "dotnet-build", "dotnet-test", "dotnet-publish",
+        "ruby-bin", "ruby-test",
+        "dart-bin", "dart-test",
+        "elixir-build", "elixir-test",
+        "flutter-build", "flutter-test",
+        "nim-bin", "nim-test",
+    ];
+    const KNOWN_RECIPE_FIELDS = [
+        "type", "deps", "inputs", "outputs", "script", "script_win", "scripts",
+        "cache", "phony", "env", "cross", "package", "features", "ldflags",
+        "build_tags", "sources", "includes", "link_libs", "cflags", "static_lib",
+        "image", "dockerfile", "build_args", "context", "plugin", "url", "sha256",
+        "output", "output_path", "npm_script", "workdir",
+    ];
+    const KNOWN_SECTIONS = ["project", "env", "targets", "recipe"];
+    const KNOWN_PROJECT_FIELDS = ["name", "version", "include"];
     const VALID_CACHE_STRATEGIES = ["hash", "mtime", "none"];
     function unquote(s) {
         return s.replace(/"/g, "");
@@ -124,7 +132,17 @@
         else if (!project.name) {
             errors.push({ line: 0, message: "Missing project name in [project]" });
         }
+        if (project) {
+            for (const key of Object.keys(project)) {
+                if (!KNOWN_PROJECT_FIELDS.includes(key)) {
+                    errors.push({ line: 0, message: `[project] has unknown field '${key}'` });
+                }
+            }
+        }
         for (const section of Object.keys(parsed.sections)) {
+            if (!KNOWN_SECTIONS.includes(section.split(".")[0])) {
+                errors.push({ line: 0, message: `Unknown section [${section}]` });
+            }
             const recipeMatch = section.match(/^recipe\.([^.]+)$/);
             if (!recipeMatch)
                 continue;
@@ -136,17 +154,28 @@
                 continue;
             }
             if (!KNOWN_RECIPE_TYPES.includes(typeVal)) {
-                warnings.push({ line: 0, message: `Recipe '${recipeName}' has unknown type '${typeVal}'` });
+                errors.push({ line: 0, message: `Recipe '${recipeName}' has unknown type '${typeVal}'` });
             }
-            const reqs = REQUIRED_FIELDS[typeVal];
-            if (reqs) {
-                for (const req of reqs) {
-                    if (!fields[req]) {
-                        errors.push({
-                            line: 0,
-                            message: `Recipe '${recipeName}' (${typeVal}) missing required field: ${req}`,
-                        });
-                    }
+            for (const key of Object.keys(fields)) {
+                if (!KNOWN_RECIPE_FIELDS.includes(key)) {
+                    errors.push({ line: 0, message: `Recipe '${recipeName}' has unknown field '${key}'` });
+                }
+            }
+            let reqs = REQUIRED_FIELDS[typeVal] || [];
+            if (PACKAGE_TYPES.includes(typeVal))
+                reqs = ["package"];
+            if ((typeVal === "shell" || typeVal === "bridge") && (fields.script_win || fields.scripts)) {
+                reqs = [];
+            }
+            if (typeVal === "npm" && !fields.npm_script && !fields.script) {
+                reqs = ["npm_script or script"];
+            }
+            for (const req of reqs) {
+                if (!fields[req]) {
+                    errors.push({
+                        line: 0,
+                        message: `Recipe '${recipeName}' (${typeVal}) missing required field: ${req}`,
+                    });
                 }
             }
             if (fields.cache) {

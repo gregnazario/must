@@ -120,7 +120,7 @@ Cache strategy: `never` (push should always execute).
 | Field | Type | Applies to | Description |
 |-------|------|-----------|-------------|
 | `image` | string | all | Docker image name and tag |
-| `dockerfile` | string | build | Path to Dockerfile (default `.`) |
+| `dockerfile` | string | build | Path to Dockerfile (default: `Dockerfile` in the build context) |
 | `context` | string | build | Build context directory (default `.`) |
 | `build_args` | string[] | build | Build arguments (`--build-arg`) |
 | `deps` | string[] | all | Dependencies |

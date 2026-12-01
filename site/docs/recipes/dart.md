@@ -67,6 +67,7 @@ package = "bin/myapp.dart"
 
 [recipe.test]
 type    = "dart-test"
+package = "test/"
 deps    = ["build"]
 ```
 
