@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 /// Top-level Mustfile.toml configuration.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub project: Project,
     #[serde(default)]
@@ -14,6 +15,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Project {
     pub name: String,
     #[serde(default)]
@@ -40,6 +42,7 @@ pub enum EnvValue {
 
 /// A recipe definition parsed from Mustfile.toml.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Recipe {
     #[serde(rename = "type")]
     pub recipe_type: RecipeType,
@@ -221,6 +224,7 @@ pub enum CacheMode {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CrossConfig {
     #[serde(default)]
     pub linker: Option<String>,
@@ -233,6 +237,7 @@ pub struct CrossConfig {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct IncludeFragment {
     #[serde(default)]
     pub env: EnvMap,

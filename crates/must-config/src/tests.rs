@@ -1705,3 +1705,67 @@ script = "   "
         "{err}"
     );
 }
+
+// ── Unknown keys ──────────────────────────────────────────────────────────────
+
+fn load_err(dir: &tempfile::TempDir, toml: &str) -> String {
+    let path = dir.path().join("Mustfile.toml");
+    std::fs::write(&path, toml).unwrap();
+    load_config(&path)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default()
+}
+
+#[test]
+fn unknown_recipe_key_is_rejected_with_a_hint() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let msg = load_err(
+        &dir,
+        r#"[project]
+name = "test"
+
+[recipe.tool]
+type = "precompiled-bin"
+url = "https://example.com/tool.tar.gz"
+sha_256 = "abc"
+"#,
+    );
+    assert!(msg.contains("Mustfile.toml"), "{msg}");
+    assert!(msg.contains("unknown field `sha_256`"), "{msg}");
+    assert!(msg.contains("did you mean `sha256`?"), "{msg}");
+}
+
+#[test]
+fn unknown_keys_are_rejected_in_every_table() {
+    let dir = tempfile::TempDir::new().unwrap();
+    for (toml, field) in [
+        ("[project]\nname = \"t\"\nlicence = \"MIT\"\n", "licence"),
+        ("[project]\nname = \"t\"\n\n[release.clean]\n", "release"),
+        (
+            "[project]\nname = \"t\"\n\n[recipe.build]\ntype = \"shell\"\nscript = \"true\"\n\n\
+             [recipe.build.cross.aarch64-unknown-linux-gnu]\nlinker = \"gcc\"\ntoolchain = \"x\"\n",
+            "toolchain",
+        ),
+    ] {
+        let msg = load_err(&dir, toml);
+        assert!(
+            msg.contains(&format!("unknown field `{field}`")),
+            "should reject `{field}`: {msg}"
+        );
+    }
+}
+
+#[test]
+fn unknown_key_in_include_is_rejected() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("libs.toml"),
+        "[recipe.build]\ntype = \"shell\"\nscript = \"true\"\ncach = \"hash\"\n",
+    )
+    .unwrap();
+    let msg = load_err(&dir, "[project]\nname = \"t\"\ninclude = [\"libs.toml\"]\n");
+    assert!(msg.contains("libs.toml"), "{msg}");
+    assert!(msg.contains("unknown field `cach`"), "{msg}");
+    assert!(msg.contains("did you mean `cache`?"), "{msg}");
+}

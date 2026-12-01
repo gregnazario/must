@@ -827,6 +827,41 @@ sysroot = "/sysroots/aarch64"
 }
 
 #[test]
+fn test_misspelt_config_key_is_rejected() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Mustfile.toml"),
+        r#"[project]
+name = "tooltest"
+
+[recipe.tool]
+type = "precompiled-bin"
+url = "https://example.com/tool.tar.gz"
+sha_256 = "abc"
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &dir.path().join("Mustfile.toml").to_string_lossy(),
+            "build",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a misspelt key must not be ignored\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("unknown field `sha_256`") && stderr.contains("did you mean `sha256`?"),
+        "the error should name the key and the likely intent\nstderr: {stderr}"
+    );
+}
+
+#[test]
 fn test_c_cflags_reach_the_command() {
     let dir = tempfile::TempDir::new().unwrap();
     let stdout = dry_run(
