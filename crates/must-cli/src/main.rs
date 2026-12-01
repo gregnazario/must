@@ -1562,8 +1562,10 @@ fn wire_recipes(
                 r.deps = recipe_cfg.deps.clone();
                 r.dockerfile = recipe_cfg.dockerfile.as_deref().map(expand);
                 r.context = recipe_cfg
-                    .package
-                    .clone()
+                    .context
+                    .as_deref()
+                    .or(recipe_cfg.package.as_deref())
+                    .map(expand)
                     .unwrap_or_else(|| ".".to_string());
                 r.build_args = recipe_cfg.build_args.iter().map(|a| expand(a)).collect();
                 r.env = env;
@@ -3262,6 +3264,7 @@ mod tests {
             build_tags: Vec::new(),
             cflags: Vec::new(),
             static_lib: None,
+            context: None,
             sources: vec![],
             includes: vec![],
             link_libs: vec![],

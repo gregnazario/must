@@ -91,6 +91,8 @@ pub struct Recipe {
     pub dockerfile: Option<String>,
     #[serde(default)]
     pub build_args: Vec<String>,
+    #[serde(default)]
+    pub context: Option<String>,
     // plugin fields
     #[serde(default)]
     pub plugin: Option<String>,
@@ -262,6 +264,7 @@ mod tests {
             build_tags: Vec::new(),
             cflags: Vec::new(),
             static_lib: None,
+            context: None,
             sources: vec![],
             includes: vec![],
             link_libs: vec![],

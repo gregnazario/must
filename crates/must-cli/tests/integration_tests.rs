@@ -653,6 +653,27 @@ build_tags = ["integration", "cgo"]
 }
 
 #[test]
+fn test_docker_context_reaches_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "dockertest"
+
+[recipe.build]
+type = "docker-build"
+image = "myapp:latest"
+context = "docker"
+"#,
+        "build",
+    );
+    assert!(
+        stdout.contains("build -t myapp:latest docker\n"),
+        "context should be passed to the build\nstdout: {stdout}"
+    );
+}
+
+#[test]
 fn test_c_cflags_reach_the_command() {
     let dir = tempfile::TempDir::new().unwrap();
     let stdout = dry_run(
