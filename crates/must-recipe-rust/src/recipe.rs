@@ -1,7 +1,12 @@
 use crate::toolchain::rustc_version;
 use must_cache::hash::compute_hash;
+use must_config::schema::{CrossBackend, CrossConfig};
 use must_core::{
-    BuildContext, CacheKey, CacheStrategy, Error, Recipe, RecipeOutput, Result, run_command,
+    BuildContext, CacheKey, CacheStrategy, Error, Recipe, RecipeOutput, Result, display_args,
+    run_command,
+};
+use must_toolchain::{
+    Triple, discover_c_compiler, rust_cross_env, rust_install_hint, rust_target_installed,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -23,18 +28,116 @@ fn workdir_suffix(workdir: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
+fn target_args(ctx: &BuildContext) -> Vec<String> {
+    if ctx.target == "host" {
+        Vec::new()
+    } else {
+        vec!["--target".to_string(), ctx.target.clone()]
+    }
+}
+
+fn cross_config<'a>(
+    cross: &'a HashMap<String, CrossConfig>,
+    ctx: &BuildContext,
+) -> Option<&'a CrossConfig> {
+    if ctx.target == "host" {
+        None
+    } else {
+        cross.get(&ctx.target)
+    }
+}
+
+fn cross_program(cross: &HashMap<String, CrossConfig>, ctx: &BuildContext) -> &'static str {
+    match cross_config(cross, ctx).and_then(|c| c.cross.as_ref()) {
+        Some(CrossBackend::Container) => "cross",
+        _ => "cargo",
+    }
+}
+
+fn cross_linker(cross: &HashMap<String, CrossConfig>, ctx: &BuildContext) -> Option<String> {
+    cross_config(cross, ctx)
+        .and_then(|c| c.linker.clone())
+        .or_else(|| {
+            Triple::parse(&ctx.target)
+                .ok()
+                .and_then(|triple| discover_c_compiler(&triple))
+                .map(|path| path.display().to_string())
+        })
+}
+
+fn check_rust_target(ctx: &BuildContext, program: &str) -> Result<()> {
+    if program != "cross" && rust_target_installed(&ctx.target) == Some(false) {
+        return Err(Error::ToolchainNotFound {
+            target: ctx.target.clone(),
+            hint: rust_install_hint(&ctx.target),
+        });
+    }
+    Ok(())
+}
+
+fn cross_flags(
+    flags: &mut BTreeMap<String, String>,
+    cross: &HashMap<String, CrossConfig>,
+    ctx: &BuildContext,
+) {
+    if let Some(cfg) = cross_config(cross, ctx) {
+        if let Some(linker) = &cfg.linker {
+            flags.insert("linker".to_string(), linker.clone());
+        }
+        flags.insert(
+            "container".to_string(),
+            matches!(cfg.cross, Some(CrossBackend::Container)).to_string(),
+        );
+    }
+}
+
+fn run_cargo_step(
+    ctx: &BuildContext,
+    cross: &HashMap<String, CrossConfig>,
+    workdir: Option<&str>,
+    args: Vec<String>,
+    env: &HashMap<String, String>,
+) -> Result<RecipeOutput> {
+    let program = cross_program(cross, ctx);
+    if ctx.dry_run {
+        return Ok(RecipeOutput {
+            recipe_name: String::new(),
+            from_cache: false,
+            outputs: Vec::new(),
+            stdout: format!(
+                "[dry-run] {program} {}{}",
+                display_args(&args),
+                workdir_suffix(workdir)
+            ),
+            stderr: String::new(),
+            duration_ms: 0,
+        });
+    }
+    check_rust_target(ctx, program)?;
+    let mut extra_env = env.clone();
+    extra_env.extend(rust_cross_env(
+        &ctx.target,
+        cross_linker(cross, ctx).as_deref(),
+    ));
+    let dir = cargo_dir(workdir, ctx);
+    run_cargo(program, &args, &dir, ctx, &extra_env)
+}
+
 fn run_cargo(
-    args: &[&str],
+    program: &str,
+    args: &[String],
     dir: &Path,
     ctx: &BuildContext,
     extra_env: &HashMap<String, String>,
 ) -> Result<RecipeOutput> {
-    let name = args.first().copied().unwrap_or("cargo");
+    let hint = if program == "cross" {
+        "Install cross: https://cross.rs/"
+    } else {
+        "Install Rust: https://rustup.rs"
+    };
     let start = Instant::now();
-    let mut cmd = Command::new("cargo");
-    for arg in args {
-        cmd.arg(arg);
-    }
+    let mut cmd = Command::new(program);
+    cmd.args(args);
     cmd.current_dir(dir);
     cmd.env_clear();
     for (k, v) in &ctx.env {
@@ -43,18 +146,18 @@ fn run_cargo(
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
-    let out = run_command(&mut cmd, "cargo", "Install Rust: https://rustup.rs")?;
+    let out = run_command(&mut cmd, program, hint)?;
     let duration_ms = start.elapsed().as_millis() as u64;
 
     if !out.status.success() {
         return Err(Error::RecipeFailed {
-            name: name.to_string(),
+            name: program.to_string(),
             code: out.status.code().unwrap_or(-1),
             stderr: out.stderr,
         });
     }
     Ok(RecipeOutput {
-        recipe_name: name.to_string(),
+        recipe_name: program.to_string(),
         from_cache: false,
         outputs: Vec::new(),
         stdout: out.stdout,
@@ -102,6 +205,7 @@ pub struct RustBinRecipe {
     pub release: bool,
     pub env: HashMap<String, String>,
     pub workdir: Option<String>,
+    pub cross: HashMap<String, CrossConfig>,
 }
 
 impl RustBinRecipe {
@@ -114,6 +218,7 @@ impl RustBinRecipe {
             release: false,
             env: HashMap::new(),
             workdir: None,
+            cross: HashMap::new(),
         }
     }
 
@@ -142,55 +247,37 @@ impl Recipe for RustBinRecipe {
     }
     fn outputs(&self, ctx: &BuildContext) -> Result<Vec<PathBuf>> {
         let profile = if self.release { "release" } else { "debug" };
-        Ok(vec![
-            cargo_dir(self.workdir.as_deref(), ctx)
-                .join("target")
-                .join(profile)
-                .join(&self.package),
-        ])
+        let mut output = cargo_dir(self.workdir.as_deref(), ctx).join("target");
+        if ctx.target != "host" {
+            output.push(&ctx.target);
+        }
+        Ok(vec![output.join(profile).join(&self.package)])
     }
     fn cache_strategy(&self) -> CacheStrategy {
         CacheStrategy::Never
     }
 
     fn cache_key(&self, ctx: &BuildContext) -> Result<CacheKey> {
+        let mut flags = self.extra_flags();
+        cross_flags(&mut flags, &self.cross, ctx);
         Ok(make_cache_key(
-            &self.name,
-            "rust-bin",
-            ctx,
-            &self.env,
-            &self.extra_flags(),
+            &self.name, "rust-bin", ctx, &self.env, &flags,
         ))
     }
 
     fn execute(&self, ctx: &BuildContext) -> Result<RecipeOutput> {
-        if ctx.dry_run {
-            return Ok(RecipeOutput {
-                recipe_name: self.name.clone(),
-                from_cache: false,
-                outputs: Vec::new(),
-                stdout: format!(
-                    "[dry-run] cargo build -p {}{}",
-                    self.package,
-                    workdir_suffix(self.workdir.as_deref())
-                ),
-                stderr: String::new(),
-                duration_ms: 0,
-            });
-        }
-
-        let mut args = vec!["build", "--package", &self.package];
-        let feature_str;
+        let mut args = vec!["build".to_string(), "-p".to_string(), self.package.clone()];
         if !self.features.is_empty() {
-            feature_str = self.features.join(",");
-            args.extend_from_slice(&["--features", &feature_str]);
+            args.push("--features".to_string());
+            args.push(self.features.join(","));
         }
         if self.release {
-            args.push("--release");
+            args.push("--release".to_string());
         }
+        args.extend(target_args(ctx));
 
-        let dir = cargo_dir(self.workdir.as_deref(), ctx);
-        let mut result = run_cargo(&args, &dir, ctx, &self.env)?;
+        let mut result =
+            run_cargo_step(ctx, &self.cross, self.workdir.as_deref(), args, &self.env)?;
         result.recipe_name = self.name.clone();
         result.outputs = self.outputs(ctx)?;
         Ok(result)
@@ -207,6 +294,7 @@ pub struct RustLibRecipe {
     pub release: bool,
     pub env: HashMap<String, String>,
     pub workdir: Option<String>,
+    pub cross: HashMap<String, CrossConfig>,
 }
 
 impl RustLibRecipe {
@@ -219,6 +307,7 @@ impl RustLibRecipe {
             release: false,
             env: HashMap::new(),
             workdir: None,
+            cross: HashMap::new(),
         }
     }
 }
@@ -248,37 +337,29 @@ impl Recipe for RustLibRecipe {
             "workdir".to_string(),
             self.workdir.clone().unwrap_or_default(),
         );
+        cross_flags(&mut flags, &self.cross, ctx);
         Ok(make_cache_key(
             &self.name, "rust-lib", ctx, &self.env, &flags,
         ))
     }
 
     fn execute(&self, ctx: &BuildContext) -> Result<RecipeOutput> {
-        if ctx.dry_run {
-            return Ok(RecipeOutput {
-                recipe_name: self.name.clone(),
-                from_cache: false,
-                outputs: vec![],
-                stdout: format!(
-                    "[dry-run] cargo build --lib -p {}{}",
-                    self.package,
-                    workdir_suffix(self.workdir.as_deref())
-                ),
-                stderr: String::new(),
-                duration_ms: 0,
-            });
-        }
-        let mut args = vec!["build", "--lib", "--package", &self.package];
-        let feature_str;
+        let mut args = vec![
+            "build".to_string(),
+            "--lib".to_string(),
+            "--package".to_string(),
+            self.package.clone(),
+        ];
         if !self.features.is_empty() {
-            feature_str = self.features.join(",");
-            args.extend_from_slice(&["--features", &feature_str]);
+            args.push("--features".to_string());
+            args.push(self.features.join(","));
         }
         if self.release {
-            args.push("--release");
+            args.push("--release".to_string());
         }
-        let dir = cargo_dir(self.workdir.as_deref(), ctx);
-        let mut result = run_cargo(&args, &dir, ctx, &self.env)?;
+        args.extend(target_args(ctx));
+        let mut result =
+            run_cargo_step(ctx, &self.cross, self.workdir.as_deref(), args, &self.env)?;
         result.recipe_name = self.name.clone();
         Ok(result)
     }
@@ -293,6 +374,7 @@ pub struct RustTestRecipe {
     pub test_filter: Option<String>,
     pub env: HashMap<String, String>,
     pub workdir: Option<String>,
+    pub cross: HashMap<String, CrossConfig>,
 }
 
 impl RustTestRecipe {
@@ -304,6 +386,7 @@ impl RustTestRecipe {
             test_filter: None,
             env: HashMap::new(),
             workdir: None,
+            cross: HashMap::new(),
         }
     }
 }
@@ -335,6 +418,7 @@ impl Recipe for RustTestRecipe {
             "workdir".to_string(),
             self.workdir.clone().unwrap_or_default(),
         );
+        cross_flags(&mut flags, &self.cross, ctx);
         Ok(make_cache_key(
             &self.name,
             "rust-test",
@@ -346,26 +430,17 @@ impl Recipe for RustTestRecipe {
 
     fn execute(&self, ctx: &BuildContext) -> Result<RecipeOutput> {
         // Tests are always re-run (no cache for test results — results can change with env)
-        if ctx.dry_run {
-            return Ok(RecipeOutput {
-                recipe_name: self.name.clone(),
-                from_cache: false,
-                outputs: vec![],
-                stdout: format!(
-                    "[dry-run] cargo test -p {}{}",
-                    self.package,
-                    workdir_suffix(self.workdir.as_deref())
-                ),
-                stderr: String::new(),
-                duration_ms: 0,
-            });
-        }
-        let mut args = vec!["test", "--package", &self.package];
+        let mut args = vec![
+            "test".to_string(),
+            "--package".to_string(),
+            self.package.clone(),
+        ];
         if let Some(filter) = &self.test_filter {
-            args.push(filter);
+            args.push(filter.clone());
         }
-        let dir = cargo_dir(self.workdir.as_deref(), ctx);
-        let mut result = run_cargo(&args, &dir, ctx, &self.env)?;
+        args.extend(target_args(ctx));
+        let mut result =
+            run_cargo_step(ctx, &self.cross, self.workdir.as_deref(), args, &self.env)?;
         result.recipe_name = self.name.clone();
         Ok(result)
     }
@@ -426,6 +501,114 @@ mod tests {
         c.dry_run = true;
         let out = recipe.execute(&c).unwrap();
         assert_eq!(out.stdout, "[dry-run] cargo build -p app (in crates/app)");
+    }
+
+    fn cross_target_context(target: &str) -> BuildContext {
+        let mut c = ctx();
+        c.target = target.to_string();
+        c
+    }
+
+    fn cross(target: &str, linker: Option<&str>, container: bool) -> HashMap<String, CrossConfig> {
+        HashMap::from([(
+            target.to_string(),
+            CrossConfig {
+                linker: linker.map(str::to_string),
+                cross: container.then_some(CrossBackend::Container),
+                ar: None,
+                sysroot: None,
+            },
+        )])
+    }
+
+    #[test]
+    fn target_is_passed_to_cargo() {
+        let mut recipe = RustBinRecipe::new("bin", "app");
+        recipe.release = true;
+        let mut c = cross_target_context("aarch64-unknown-linux-gnu");
+        c.dry_run = true;
+        let out = recipe.execute(&c).unwrap();
+        assert_eq!(
+            out.stdout,
+            "[dry-run] cargo build -p app --release --target aarch64-unknown-linux-gnu"
+        );
+    }
+
+    #[test]
+    fn host_target_keeps_the_command_unchanged() {
+        let mut c = ctx();
+        c.dry_run = true;
+        let out = RustBinRecipe::new("bin", "app").execute(&c).unwrap();
+        assert_eq!(out.stdout, "[dry-run] cargo build -p app");
+    }
+
+    #[test]
+    fn container_cross_config_runs_cross() {
+        let mut recipe = RustBinRecipe::new("bin", "app");
+        recipe.cross = cross("aarch64-unknown-linux-gnu", None, true);
+        let mut c = cross_target_context("aarch64-unknown-linux-gnu");
+        c.dry_run = true;
+        let out = recipe.execute(&c).unwrap();
+        assert_eq!(
+            out.stdout,
+            "[dry-run] cross build -p app --target aarch64-unknown-linux-gnu"
+        );
+    }
+
+    #[test]
+    fn cross_settings_only_apply_to_their_target() {
+        let mut recipe = RustBinRecipe::new("bin", "app");
+        recipe.cross = cross("aarch64-unknown-linux-gnu", Some("my-gcc"), true);
+        let mut host = ctx();
+        host.dry_run = true;
+        assert_eq!(
+            recipe.execute(&host).unwrap().stdout,
+            "[dry-run] cargo build -p app"
+        );
+
+        let other = cross_target_context("x86_64-unknown-linux-gnu");
+        assert_eq!(cross_linker(&recipe.cross, &other), None);
+    }
+
+    #[test]
+    fn linker_comes_from_the_cross_table() {
+        let table = cross("wasm32-unknown-unknown", Some("wasm-ld"), false);
+        let c = cross_target_context("wasm32-unknown-unknown");
+        assert_eq!(cross_linker(&table, &c).as_deref(), Some("wasm-ld"));
+        assert_eq!(cross_linker(&HashMap::new(), &c), None);
+        assert_eq!(cross_linker(&table, &ctx()), None);
+    }
+
+    #[test]
+    fn missing_rust_target_is_reported_before_cargo_runs() {
+        let c = cross_target_context("nope-unknown-linux-gnu");
+        match RustBinRecipe::new("bin", "app").execute(&c) {
+            Err(Error::ToolchainNotFound { target, hint }) => {
+                assert_eq!(target, "nope-unknown-linux-gnu");
+                assert!(
+                    hint.contains("rustup target add nope-unknown-linux-gnu"),
+                    "{hint}"
+                );
+            }
+            Err(Error::RecipeFailed { .. }) | Err(Error::ToolNotFound { .. }) => {}
+            other => panic!("expected a toolchain or cargo error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn outputs_sit_under_the_target_directory() {
+        let recipe = RustBinRecipe::new("bin", "app");
+        let host = recipe.outputs(&ctx()).unwrap();
+        assert_eq!(host, vec![PathBuf::from("/tmp/target/debug/app")]);
+        let cross = recipe
+            .outputs(&cross_target_context("aarch64-unknown-linux-gnu"))
+            .unwrap();
+        assert_eq!(
+            cross,
+            vec![PathBuf::from(
+                "/tmp/target/aarch64-unknown-linux-gnu/debug/app"
+            )]
+        );
     }
 
     #[test]

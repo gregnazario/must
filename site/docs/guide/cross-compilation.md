@@ -50,14 +50,19 @@ package = "cli"
 
 ### Rust
 
-- Uses `cargo build --target <triple>`
-- Supports cross-rs containers via `cross = "container"`
-- Automatic linker configuration from target triple
+- Runs `cargo build --target <triple>` for the requested target
+- With `cross = "container"` it runs the `cross` tool instead of cargo
+- The linker comes from `linker` in the cross table. Without one, a compiler named `<triple>-gcc` or `<triple>-clang` found on the machine is used; otherwise cargo picks its own default
+- Before building, `must` checks that the target's standard library is installed and otherwise reports the command to run (`rustup target add <triple>`)
 
 ### Go
 
 - Sets `GOOS` and `GOARCH` from the target triple
 - Supports all standard Go cross-compilation targets
+
+### Zig
+
+- Passes `-Dtarget=<target>` to `zig build`, rewritten in Zig's syntax: `x86_64-pc-windows-msvc` becomes `x86_64-windows-msvc` and `x86_64-apple-darwin` becomes `x86_64-macos`
 
 ### C/C++
 

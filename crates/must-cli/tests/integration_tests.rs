@@ -939,6 +939,102 @@ sources = ["src/a.c", "src/b.c"]
 }
 
 #[test]
+fn test_rust_target_is_passed_to_cargo() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Mustfile.toml"),
+        r#"[project]
+name = "crosstest"
+
+[recipe.cli]
+type    = "rust-bin"
+package = "cli"
+
+[recipe.cli.cross]
+"x86_64-pc-windows-msvc" = { cross = "container" }
+"aarch64-unknown-linux-gnu" = { linker = "aarch64-linux-gnu-gcc" }
+"#,
+    )
+    .unwrap();
+    let dry = |target: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+            .args([
+                "--file",
+                &dir.path().join("Mustfile.toml").to_string_lossy(),
+                "--dry-run",
+                "--target",
+                target,
+                "cli",
+            ])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "dry run for {target}\n{text}");
+        text
+    };
+    let container = dry("x86_64-pc-windows-msvc");
+    assert!(
+        container.contains("[dry-run] cross build -p cli --target x86_64-pc-windows-msvc"),
+        "cross = \"container\" should run the cross tool\n{container}"
+    );
+    let linux = dry("aarch64-unknown-linux-gnu");
+    assert!(
+        linux.contains("[dry-run] cargo build -p cli --target aarch64-unknown-linux-gnu"),
+        "the target should reach cargo\n{linux}"
+    );
+    let host = dry("host");
+    assert!(
+        host.contains("[dry-run] cargo build -p cli\n"),
+        "the host build should stay unchanged\n{host}"
+    );
+}
+
+#[test]
+fn test_zig_target_is_passed_to_zig() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Mustfile.toml"),
+        r#"[project]
+name = "zigtest"
+
+[recipe.build]
+type    = "zig-bin"
+package = "src/main.zig"
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &dir.path().join("Mustfile.toml").to_string_lossy(),
+            "--dry-run",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+            "build",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "zig dry run\n{text}");
+    assert!(
+        text.contains(
+            "[dry-run] zig build src/main.zig -Doptimize=ReleaseSafe -Dtarget=aarch64-linux-gnu"
+        ),
+        "the target should reach zig\n{text}"
+    );
+}
+
+#[test]
 fn test_c_cflags_reach_the_command() {
     let dir = tempfile::TempDir::new().unwrap();
     let stdout = dry_run(

@@ -1,14 +1,45 @@
 use must_cache::hash::compute_hash;
 use must_core::{
-    BuildContext, CacheKey, CacheStrategy, Error, Recipe, RecipeOutput, Result, run_command,
+    BuildContext, CacheKey, CacheStrategy, Error, Recipe, RecipeOutput, Result, display_args,
+    run_command,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
+fn zig_os(part: &str) -> Option<String> {
+    match part {
+        "darwin" => Some("macos".to_string()),
+        "linux" | "windows" | "macos" | "freebsd" | "netbsd" | "openbsd" | "none" | "wasi" => {
+            Some(part.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn zig_target(target: &str) -> String {
+    let parts: Vec<&str> = target.split('-').collect();
+    let Some((index, os)) = (1..parts.len()).find_map(|i| zig_os(parts[i]).map(|os| (i, os)))
+    else {
+        return target.to_string();
+    };
+    match parts.get(index + 1) {
+        Some(abi) => format!("{}-{os}-{abi}", parts[0]),
+        None => format!("{}-{os}", parts[0]),
+    }
+}
+
+fn target_args(ctx: &BuildContext) -> Vec<String> {
+    if ctx.target == "host" {
+        Vec::new()
+    } else {
+        vec![format!("-Dtarget={}", zig_target(&ctx.target))]
+    }
+}
+
 fn run_cmd(
-    args: &[&str],
+    args: &[String],
     ctx: &BuildContext,
     extra_env: &HashMap<String, String>,
 ) -> Result<RecipeOutput> {
@@ -117,20 +148,22 @@ impl Recipe for ZigBinRecipe {
     }
 
     fn execute(&self, ctx: &BuildContext) -> Result<RecipeOutput> {
+        let mut args = vec![
+            "build".to_string(),
+            self.package.clone(),
+            "-Doptimize=ReleaseSafe".to_string(),
+        ];
+        args.extend(target_args(ctx));
         if ctx.dry_run {
             return Ok(RecipeOutput {
                 recipe_name: self.name.clone(),
                 from_cache: false,
                 outputs: Vec::new(),
-                stdout: format!(
-                    "[dry-run] zig build {} -Doptimize=ReleaseSafe",
-                    self.package
-                ),
+                stdout: format!("[dry-run] zig {}", display_args(&args)),
                 stderr: String::new(),
                 duration_ms: 0,
             });
         }
-        let args = vec!["build", &self.package, "-Doptimize=ReleaseSafe"];
         let mut result = run_cmd(&args, ctx, &self.env)?;
         result.recipe_name = self.name.clone();
         Ok(result)
@@ -183,17 +216,18 @@ impl Recipe for ZigTestRecipe {
     }
 
     fn execute(&self, ctx: &BuildContext) -> Result<RecipeOutput> {
+        let mut args = vec!["build".to_string(), "test".to_string()];
+        args.extend(target_args(ctx));
         if ctx.dry_run {
             return Ok(RecipeOutput {
                 recipe_name: self.name.clone(),
                 from_cache: false,
                 outputs: vec![],
-                stdout: "[dry-run] zig build test".to_string(),
+                stdout: format!("[dry-run] zig {}", display_args(&args)),
                 stderr: String::new(),
                 duration_ms: 0,
             });
         }
-        let args = vec!["build", "test"];
         let mut result = run_cmd(&args, ctx, &self.env)?;
         result.recipe_name = self.name.clone();
         Ok(result)
@@ -219,6 +253,51 @@ mod tests {
             parallelism: 1,
             cache: None,
         }
+    }
+
+    #[test]
+    fn llvm_triples_are_rewritten_in_zig_syntax() {
+        for (llvm, zig) in [
+            ("aarch64-unknown-linux-gnu", "aarch64-linux-gnu"),
+            ("x86_64-pc-windows-msvc", "x86_64-windows-msvc"),
+            ("x86_64-apple-darwin", "x86_64-macos"),
+            ("aarch64-linux-gnu", "aarch64-linux-gnu"),
+            ("wasm32-unknown-unknown", "wasm32-unknown-unknown"),
+        ] {
+            assert_eq!(zig_target(llvm), zig, "for {llvm}");
+        }
+    }
+
+    #[test]
+    fn target_is_passed_to_zig_build() {
+        let mut c = ctx();
+        c.target = "x86_64-pc-windows-msvc".to_string();
+        c.dry_run = true;
+        let out = ZigBinRecipe::new("bin", "src/main.zig")
+            .execute(&c)
+            .unwrap();
+        assert_eq!(
+            out.stdout,
+            "[dry-run] zig build src/main.zig -Doptimize=ReleaseSafe -Dtarget=x86_64-windows-msvc"
+        );
+        let out = ZigTestRecipe::new("test", ".").execute(&c).unwrap();
+        assert_eq!(
+            out.stdout,
+            "[dry-run] zig build test -Dtarget=x86_64-windows-msvc"
+        );
+    }
+
+    #[test]
+    fn host_target_keeps_the_zig_command_unchanged() {
+        let mut c = ctx();
+        c.dry_run = true;
+        let out = ZigBinRecipe::new("bin", "src/main.zig")
+            .execute(&c)
+            .unwrap();
+        assert_eq!(
+            out.stdout,
+            "[dry-run] zig build src/main.zig -Doptimize=ReleaseSafe"
+        );
     }
 
     #[test]

@@ -4,33 +4,28 @@ use std::process::Command;
 
 /// Check if a Rust target is installed via rustup.
 ///
-/// Runs `rustup target list --installed` and checks if `triple.raw` appears in the output.
-/// Returns `false` (not an error) if rustup is not available or if the triple is `"host"`.
-pub fn rust_target_installed(triple: &Triple) -> bool {
-    if triple.is_host() {
-        // Host target is always "installed".
-        return true;
+/// Runs `rustup target list --installed` and checks if `target` appears in the
+/// output. Returns `None` when rustup is not available; `"host"` is always installed.
+pub fn rust_target_installed(target: &str) -> Option<bool> {
+    if target == "host" {
+        return Some(true);
     }
 
-    let output = match Command::new("rustup")
+    let output = Command::new("rustup")
         .args(["target", "list", "--installed"])
         .output()
-    {
-        Ok(o) => o,
-        Err(_) => return false,
-    };
-
+        .ok()?;
     if !output.status.success() {
-        return false;
+        return None;
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout.lines().any(|line| line.trim() == triple.raw)
+    Some(stdout.lines().any(|line| line.trim() == target))
 }
 
 /// Get the install hint for a missing Rust target.
-pub fn rust_install_hint(triple: &Triple) -> String {
-    format!("Run: rustup target add {}", triple.raw)
+pub fn rust_install_hint(target: &str) -> String {
+    format!("Run: rustup target add {target}")
 }
 
 /// Check if Go is installed by running `go version`.
@@ -160,16 +155,14 @@ mod tests {
 
     #[test]
     fn test_rust_install_hint_contains_rustup_target_add() {
-        let triple = Triple::parse("aarch64-unknown-linux-gnu").unwrap();
-        let hint = rust_install_hint(&triple);
+        let hint = rust_install_hint("aarch64-unknown-linux-gnu");
         assert!(hint.contains("rustup target add"));
         assert!(hint.contains("aarch64-unknown-linux-gnu"));
     }
 
     #[test]
     fn test_rust_install_hint_host() {
-        let triple = Triple::host();
-        let hint = rust_install_hint(&triple);
+        let hint = rust_install_hint("host");
         assert!(hint.contains("rustup target add"));
         assert!(hint.contains("host"));
     }
@@ -185,14 +178,12 @@ mod tests {
     // but we verify they don't panic.
     #[test]
     fn test_rust_target_installed_does_not_panic() {
-        let triple = Triple::parse("x86_64-unknown-linux-gnu").unwrap();
-        let _ = rust_target_installed(&triple);
+        let _ = rust_target_installed("x86_64-unknown-linux-gnu");
     }
 
     #[test]
     fn test_rust_target_installed_host_returns_true() {
-        let triple = Triple::host();
-        assert!(rust_target_installed(&triple));
+        assert_eq!(rust_target_installed("host"), Some(true));
     }
 
     #[test]
