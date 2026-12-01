@@ -2006,6 +2006,12 @@ async fn execute_recipes(
 
         if !dry_run {
             save_build_manifest(&project_root, &report, target, profile);
+        } else {
+            for result in &report.results {
+                if result.success && !result.stdout.is_empty() {
+                    println!("  {}: {}", result.recipe_name, result.stdout.trim());
+                }
+            }
         }
 
         // Print summary

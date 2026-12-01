@@ -929,6 +929,10 @@ script = "touch sentinel_file.txt"
         "must build --dry-run should exit 0\nstdout: {stdout}\nstderr: {stderr}"
     );
     assert!(
+        stdout.contains("[dry-run] would run: sh -c 'touch sentinel_file.txt'"),
+        "dry run should print the command it would run\nstdout: {stdout}"
+    );
+    assert!(
         !root.join("sentinel_file.txt").exists(),
         "sentinel_file.txt should NOT exist after --dry-run"
     );
