@@ -1,6 +1,7 @@
 use crate::error::{Error, Result};
 use crate::output::{print_error, print_output};
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -153,9 +154,127 @@ pub fn shell_display(script: &str) -> String {
     }
 }
 
+/// Write `contents` to `path` and make it executable.
+///
+/// The file is written by a child process so that this process never holds
+/// it open for writing. Such a descriptor is copied into every child that
+/// any thread forks or spawns while it is open, and the copy keeps the file
+/// locked against execution until that child calls `exec`; running the file
+/// before then fails with `ETXTBSY` ("Text file busy").
+#[cfg(unix)]
+pub fn write_executable(path: &Path, contents: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut child = shell_command("cat > \"$1\"")
+        .arg("write_executable")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Error::Io)?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    stdin.write_all(contents).map_err(Error::Io)?;
+    drop(stdin);
+    let output = child.wait_with_output().map_err(Error::Io)?;
+    if !output.status.success() {
+        return Err(Error::Io(std::io::Error::other(format!(
+            "failed to write {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))));
+    }
+    let mut permissions = std::fs::metadata(path).map_err(Error::Io)?.permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(path, permissions).map_err(Error::Io)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    unsafe extern "C" {
+        fn usleep(microseconds: u32) -> i32;
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_executable_creates_a_runnable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("a dir with 'quotes' and $dollar");
+        std::fs::create_dir(&dir).unwrap();
+        let exe = dir.join("tool name");
+        let script = b"#!/bin/sh\necho \"args: $#\"\n";
+        write_executable(&exe, script).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), script);
+        let mode = std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        let out = Command::new(&exe).arg("x").output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"args: 1\n");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_executable_replaces_an_existing_file() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let exe = tmp.path().join("tool");
+        std::fs::write(&exe, "much longer previous contents").unwrap();
+        write_executable(&exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"#!/bin/sh\nexit 0\n");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_executable_reports_a_failed_write() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let missing = tmp.path().join("missing").join("tool");
+        assert!(write_executable(&missing, b"x").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn executable_stays_runnable_while_other_threads_spawn() {
+        use std::os::unix::process::CommandExt;
+        use std::sync::mpsc;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let exe = tmp.path().join("tool");
+        let mut script = b"#!/bin/sh\nexit 0\n#".to_vec();
+        script.resize(script.len() + 32 * 1024 * 1024, b'#');
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let (stop_tx, stop_rx) = mpsc::channel::<()>();
+                let thread = std::thread::spawn(move || {
+                    while let Err(mpsc::TryRecvError::Empty) = stop_rx.try_recv() {
+                        let mut cmd = Command::new("true");
+                        unsafe {
+                            cmd.pre_exec(|| {
+                                usleep(5_000);
+                                Ok(())
+                            });
+                        }
+                        let _ = cmd.status();
+                    }
+                });
+                (thread, stop_tx)
+            })
+            .collect();
+
+        for _ in 0..4 {
+            write_executable(&exe, &script).unwrap();
+            let status = Command::new(&exe).status().unwrap();
+            assert!(status.success());
+        }
+
+        for (thread, stop_tx) in spawners {
+            drop(stop_tx);
+            thread.join().unwrap();
+        }
+    }
 
     #[test]
     #[cfg(unix)]
