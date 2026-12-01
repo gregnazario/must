@@ -144,6 +144,8 @@ win     = "nmake"
 - Plugin code runs only when a plugin recipe is built for real: `list`, `explain`, `outdated`, `--dry-run` and `plugin check`/`list` never load it
 - `CacheMode::None` serializes as `"none"` (kebab-case), NOT "never"
 - All GitHub Actions pinned to commit SHAs
+- Every config table uses `deny_unknown_fields`: a new key needs the schema (`must-config`), the CLI wiring, the field tables in `site/docs/`, and `KNOWN_RECIPE_FIELDS` in `site/docs/javascripts/validator.js`
+- A recipe's dry-run output is what `must --dry-run` and `must explain` show, so it must be the command that would really run: build the argument list once and use it for both
 - `must.ai` is not and will never be this project's domain — do not reference it or add a CNAME; the doc site lives at GitHub Pages (`gregnazario.github.io/must`)
 
 ## File Reference
