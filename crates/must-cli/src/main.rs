@@ -1364,6 +1364,7 @@ fn wire_recipes(
                 r.deps = recipe_cfg.deps.clone();
                 r.features = recipe_cfg.features.clone();
                 r.release = profile == "release";
+                r.workdir = recipe_cfg.workdir.as_deref().map(expand);
                 r.env = env;
                 recipe_map.insert(name.clone(), Arc::new(r));
             }
@@ -1375,6 +1376,7 @@ fn wire_recipes(
                 r.deps = recipe_cfg.deps.clone();
                 r.features = recipe_cfg.features.clone();
                 r.release = profile == "release";
+                r.workdir = recipe_cfg.workdir.as_deref().map(expand);
                 r.env = env;
                 recipe_map.insert(name.clone(), Arc::new(r));
             }
@@ -1384,6 +1386,7 @@ fn wire_recipes(
                     recipe_cfg.package.clone().unwrap_or_else(|| name.clone()),
                 );
                 r.deps = recipe_cfg.deps.clone();
+                r.workdir = recipe_cfg.workdir.as_deref().map(expand);
                 r.env = env;
                 recipe_map.insert(name.clone(), Arc::new(r));
             }

@@ -716,6 +716,68 @@ package = "packages/api"
 }
 
 #[test]
+fn test_rust_workdir_runs_cargo_in_that_directory() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("Cargo.toml"),
+        r#"[package]
+name = "hello"
+version = "0.1.0"
+edition = "2021"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src").join("main.rs"),
+        r#"fn main() { println!("hello from a subdirectory"); }"#,
+    )
+    .unwrap();
+
+    let stdout = dry_run(
+        root,
+        r#"[project]
+name = "workdirtest"
+
+[recipe.build]
+type = "rust-bin"
+package = "hello"
+workdir = "app"
+"#,
+        "build",
+    );
+    assert!(
+        stdout.contains("[dry-run] cargo build -p hello (in app)"),
+        "workdir should be passed to the rust recipe\nstdout: {stdout}"
+    );
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "build",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "building in a workdir should succeed\n{text}"
+    );
+    assert!(
+        app.join("target").join("debug").join("hello").exists(),
+        "cargo should have run inside the workdir\n{text}"
+    );
+}
+
+#[test]
 fn test_c_cflags_reach_the_command() {
     let dir = tempfile::TempDir::new().unwrap();
     let stdout = dry_run(
