@@ -778,6 +778,55 @@ workdir = "app"
 }
 
 #[test]
+fn test_c_cross_config_reaches_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("Mustfile.toml"),
+        r#"[project]
+name = "ctest"
+
+[recipe.mylib]
+type = "c-lib"
+sources = ["src/lib.c"]
+
+[recipe.mylib.cross.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
+ar = "aarch64-linux-gnu-ar"
+sysroot = "/sysroots/aarch64"
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "--dry-run",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+            "mylib",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "cross dry run should exit 0\n{text}"
+    );
+    assert!(
+        text.contains(
+            "[dry-run] aarch64-linux-gnu-gcc -fPIC -c src/lib.c --sysroot=/sysroots/aarch64 -o "
+        ) && text.contains("[dry-run] aarch64-linux-gnu-ar rcs "),
+        "the cross table should reach the compiler and archiver\n{text}"
+    );
+}
+
+#[test]
 fn test_c_cflags_reach_the_command() {
     let dir = tempfile::TempDir::new().unwrap();
     let stdout = dry_run(

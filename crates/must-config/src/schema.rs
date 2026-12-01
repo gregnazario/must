@@ -226,6 +226,10 @@ pub struct CrossConfig {
     pub linker: Option<String>,
     #[serde(default)]
     pub cross: Option<CrossBackend>,
+    #[serde(default)]
+    pub ar: Option<String>,
+    #[serde(default)]
+    pub sysroot: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

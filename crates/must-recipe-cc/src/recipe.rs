@@ -33,6 +33,37 @@ fn object_path(ctx: &BuildContext, src: &str) -> PathBuf {
     ctx.project_root.join(object_rel_path(src))
 }
 
+fn cross_linker(cfg: Option<&CrossConfig>) -> Option<&str> {
+    cfg.and_then(|c| c.linker.as_deref())
+}
+
+fn cross_ar(cfg: Option<&CrossConfig>) -> Option<&str> {
+    cfg.and_then(|c| c.ar.as_deref())
+}
+
+fn cross_sysroot(cfg: Option<&CrossConfig>) -> Option<&str> {
+    cfg.and_then(|c| c.sysroot.as_deref())
+}
+
+fn with_cross_flags(
+    mut flags: BTreeMap<String, String>,
+    cross: &HashMap<String, CrossConfig>,
+    target: &str,
+) -> BTreeMap<String, String> {
+    if let Some(cfg) = cross.get(target) {
+        for (key, value) in [
+            ("linker", &cfg.linker),
+            ("ar", &cfg.ar),
+            ("sysroot", &cfg.sysroot),
+        ] {
+            if let Some(value) = value {
+                flags.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    flags
+}
+
 fn object_rel_path(src: &str) -> PathBuf {
     Path::new("build").join(Path::new(src).with_extension("o"))
 }
@@ -175,7 +206,7 @@ impl CBinRecipe {
         m
     }
 
-    fn args(&self, output_path: &Path) -> Vec<String> {
+    fn args(&self, output_path: &Path, sysroot: Option<&str>) -> Vec<String> {
         let mut args: Vec<String> = self.sources.clone();
         for inc in &self.includes {
             args.push("-I".to_string());
@@ -185,6 +216,9 @@ impl CBinRecipe {
             args.push(format!("-l{lib}"));
         }
         args.extend(self.cflags.iter().cloned());
+        if let Some(sysroot) = sysroot {
+            args.push(format!("--sysroot={sysroot}"));
+        }
         args.push("-o".to_string());
         args.push(output_path.to_string_lossy().into_owned());
         args
@@ -224,7 +258,7 @@ impl Recipe for CBinRecipe {
             "c-bin",
             ctx,
             &self.env,
-            &self.extra_flags(),
+            &with_cross_flags(self.extra_flags(), &self.cross, &ctx.target),
             &compiler,
         ))
     }
@@ -232,12 +266,18 @@ impl Recipe for CBinRecipe {
     fn execute(&self, ctx: &BuildContext) -> Result<RecipeOutput> {
         let output = Path::new("build").join(&self.name);
         let output_path = ctx.project_root.join(&output);
+        let cross_cfg = self.cross.get(&ctx.target);
+        let sysroot = cross_sysroot(cross_cfg);
         if ctx.dry_run {
             return Ok(RecipeOutput {
                 recipe_name: self.name.clone(),
                 from_cache: false,
                 outputs: Vec::new(),
-                stdout: format!("[dry-run] cc {}", display_args(&self.args(&output))),
+                stdout: format!(
+                    "[dry-run] {} {}",
+                    cross_linker(cross_cfg).unwrap_or("cc"),
+                    display_args(&self.args(&output, sysroot))
+                ),
                 stderr: String::new(),
                 duration_ms: 0,
             });
@@ -249,7 +289,6 @@ impl Recipe for CBinRecipe {
             Triple::parse(&ctx.target)?
         };
 
-        let cross_cfg = self.cross.get(&ctx.target);
         let use_container = cross_cfg
             .and_then(|c| c.cross.as_ref())
             .map(|b| *b == CrossBackend::Container)
@@ -328,7 +367,7 @@ impl Recipe for CBinRecipe {
                 extra_env.insert(k.clone(), v.clone());
             }
 
-            let args = self.args(&output);
+            let args = self.args(&output, sysroot);
             let mut result = run_cc(&compiler_path, &args, ctx, &extra_env)?;
             result.recipe_name = self.name.clone();
             result.outputs = vec![output_path];
@@ -387,13 +426,16 @@ impl CLibRecipe {
         }
     }
 
-    fn object_args(&self, src: &str, obj_path: &Path) -> Vec<String> {
+    fn object_args(&self, src: &str, obj_path: &Path, sysroot: Option<&str>) -> Vec<String> {
         let mut args: Vec<String> = vec!["-fPIC".to_string(), "-c".to_string(), src.to_string()];
         for inc in &self.includes {
             args.push("-I".to_string());
             args.push(inc.clone());
         }
         args.extend(self.cflags.iter().cloned());
+        if let Some(sysroot) = sysroot {
+            args.push(format!("--sysroot={sysroot}"));
+        }
         args.push("-o".to_string());
         args.push(obj_path.to_string_lossy().into_owned());
         args
@@ -408,7 +450,7 @@ impl CLibRecipe {
         args
     }
 
-    fn shared_args(&self, output_path: &Path) -> Vec<String> {
+    fn shared_args(&self, output_path: &Path, sysroot: Option<&str>) -> Vec<String> {
         let mut args: Vec<String> = vec!["-shared".to_string(), "-fPIC".to_string()];
         args.extend(self.sources.iter().cloned());
         for inc in &self.includes {
@@ -419,6 +461,9 @@ impl CLibRecipe {
             args.push(format!("-l{lib}"));
         }
         args.extend(self.cflags.iter().cloned());
+        if let Some(sysroot) = sysroot {
+            args.push(format!("--sysroot={sysroot}"));
+        }
         args.push("-o".to_string());
         args.push(output_path.to_string_lossy().into_owned());
         args
@@ -464,7 +509,7 @@ impl Recipe for CLibRecipe {
             recipe_type,
             ctx,
             &self.env,
-            &self.extra_flags(),
+            &with_cross_flags(self.extra_flags(), &self.cross, &ctx.target),
             &compiler,
         ))
     }
@@ -472,7 +517,10 @@ impl Recipe for CLibRecipe {
     fn execute(&self, ctx: &BuildContext) -> Result<RecipeOutput> {
         let output = Path::new("build").join(self.lib_filename());
         let output_path = ctx.project_root.join(&output);
+        let cross_cfg = self.cross.get(&ctx.target);
+        let sysroot = cross_sysroot(cross_cfg);
         if ctx.dry_run {
+            let cc = cross_linker(cross_cfg).unwrap_or("cc");
             let mut commands = Vec::new();
             if self.static_lib {
                 let object_paths: Vec<PathBuf> = self
@@ -481,14 +529,15 @@ impl Recipe for CLibRecipe {
                     .map(|src| object_rel_path(src))
                     .collect();
                 for (src, obj_path) in self.sources.iter().zip(&object_paths) {
-                    let args = self.object_args(src, obj_path);
-                    commands.push(format!("[dry-run] cc {}", display_args(&args)));
+                    let args = self.object_args(src, obj_path, sysroot);
+                    commands.push(format!("[dry-run] {cc} {}", display_args(&args)));
                 }
                 let args = self.archive_args(&output, &object_paths);
-                commands.push(format!("[dry-run] ar {}", display_args(&args)));
+                let ar = cross_ar(cross_cfg).unwrap_or("ar");
+                commands.push(format!("[dry-run] {ar} {}", display_args(&args)));
             } else {
-                let args = self.shared_args(&output);
-                commands.push(format!("[dry-run] cc {}", display_args(&args)));
+                let args = self.shared_args(&output, sysroot);
+                commands.push(format!("[dry-run] {cc} {}", display_args(&args)));
             }
             return Ok(RecipeOutput {
                 recipe_name: self.name.clone(),
@@ -506,7 +555,6 @@ impl Recipe for CLibRecipe {
             Triple::parse(&ctx.target)?
         };
 
-        let cross_cfg = self.cross.get(&ctx.target);
         let use_container = cross_cfg
             .and_then(|c| c.cross.as_ref())
             .map(|b| *b == CrossBackend::Container)
@@ -635,14 +683,14 @@ impl Recipe for CLibRecipe {
                         std::fs::create_dir_all(parent).map_err(Error::Io)?;
                     }
 
-                    let cc_args = self.object_args(src, &obj_path);
+                    let cc_args = self.object_args(src, &obj_path, sysroot);
                     run_cc(&compiler_path, &cc_args, ctx, &extra_env)?;
                     object_paths.push(obj_path);
                 }
 
                 // ar rcs <output> <objects...>
-                let ar_bin = extra_env
-                    .get("AR")
+                let ar_bin = cross_ar(cross_cfg)
+                    .or(extra_env.get("AR").map(String::as_str))
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from("ar"));
                 let ar_args = self.archive_args(&output, &object_paths);
@@ -679,7 +727,7 @@ impl Recipe for CLibRecipe {
                     duration_ms,
                 })
             } else {
-                let args = self.shared_args(&output);
+                let args = self.shared_args(&output, sysroot);
                 let mut result = run_cc(&compiler_path, &args, ctx, &extra_env)?;
                 result.recipe_name = self.name.clone();
                 result.outputs = vec![output_path];
@@ -808,6 +856,30 @@ mod tests {
              [dry-run] ar rcs build/libmylib.a build/src/lib.o build/src/util.o"
         );
         assert_eq!(out.duration_ms, 0);
+    }
+
+    #[test]
+    fn cross_sysroot_ar_and_linker_show_in_the_dry_run() {
+        let mut r = CLibRecipe::new("mylib", true);
+        r.sources = vec!["src/lib.c".to_string()];
+        r.cross.insert(
+            "aarch64-unknown-linux-gnu".to_string(),
+            CrossConfig {
+                linker: Some("aarch64-linux-gnu-gcc".to_string()),
+                cross: None,
+                ar: Some("aarch64-linux-gnu-ar".to_string()),
+                sysroot: Some("/sysroots/aarch64".to_string()),
+            },
+        );
+        let mut c = ctx();
+        c.target = "aarch64-unknown-linux-gnu".to_string();
+        c.dry_run = true;
+        let out = r.execute(&c).unwrap();
+        assert_eq!(
+            out.stdout,
+            "[dry-run] aarch64-linux-gnu-gcc -fPIC -c src/lib.c --sysroot=/sysroots/aarch64 -o build/src/lib.o\n\
+             [dry-run] aarch64-linux-gnu-ar rcs build/libmylib.a build/src/lib.o"
+        );
     }
 
     #[test]
@@ -1167,6 +1239,8 @@ mod tests {
             CrossConfig {
                 linker: Some("cc".to_string()),
                 cross: None,
+                ar: None,
+                sysroot: None,
             },
         );
 
