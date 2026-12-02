@@ -86,6 +86,30 @@ fn add_linker_env(
     }
 }
 
+fn hint_at_cross_test_runner(
+    err: Error,
+    cross: &HashMap<String, CrossConfig>,
+    ctx: &BuildContext,
+) -> Error {
+    match err {
+        Error::RecipeFailed {
+            name,
+            code,
+            mut stderr,
+        } if ctx.target != "host" && cross_program(cross, ctx) == "cargo" => {
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str(&format!(
+                "hint: tests built for '{}' cannot usually run on this host; configure a runner for the target in .cargo/config.toml, or set cross = \"container\"",
+                ctx.target
+            ));
+            Error::RecipeFailed { name, code, stderr }
+        }
+        other => other,
+    }
+}
+
 fn check_rust_target(ctx: &BuildContext, program: &str) -> Result<()> {
     if program != "cross" && rust_target_installed(&ctx.target) == Some(false) {
         return Err(Error::ToolchainNotFound {
@@ -457,8 +481,9 @@ impl Recipe for RustTestRecipe {
             args.push(filter.clone());
         }
         args.extend(target_args(ctx));
-        let mut result =
-            run_cargo_step(ctx, &self.cross, self.workdir.as_deref(), args, &self.env)?;
+        let result = run_cargo_step(ctx, &self.cross, self.workdir.as_deref(), args, &self.env)
+            .map_err(|err| hint_at_cross_test_runner(err, &self.cross, ctx));
+        let mut result = result?;
         result.recipe_name = self.name.clone();
         Ok(result)
     }
@@ -636,6 +661,33 @@ mod tests {
         let mut host = HashMap::new();
         add_linker_env(&table, &ctx(), Some("discovered".to_string()), &mut host);
         assert!(host.is_empty(), "{host:?}");
+    }
+
+    #[test]
+    fn failed_cross_test_names_the_ways_to_run_it() {
+        let failure = || Error::RecipeFailed {
+            name: "cargo".to_string(),
+            code: 101,
+            stderr: "exec format error".to_string(),
+        };
+        let c = cross_target_context("aarch64-unknown-linux-gnu");
+        let err = hint_at_cross_test_runner(failure(), &HashMap::new(), &c);
+        let Error::RecipeFailed { stderr, .. } = err else {
+            panic!("expected the recipe failure to be kept");
+        };
+        assert!(stderr.starts_with("exec format error\n"), "{stderr}");
+        assert!(stderr.contains(".cargo/config.toml"), "{stderr}");
+        assert!(stderr.contains("cross = \"container\""), "{stderr}");
+
+        let unchanged = |ctx: &BuildContext, cross: &HashMap<String, CrossConfig>| {
+            let err = hint_at_cross_test_runner(failure(), cross, ctx);
+            let Error::RecipeFailed { stderr, .. } = err else {
+                panic!("expected the recipe failure to be kept");
+            };
+            assert_eq!(stderr, "exec format error");
+        };
+        unchanged(&ctx(), &HashMap::new());
+        unchanged(&c, &cross("aarch64-unknown-linux-gnu", None, true));
     }
 
     #[test]
