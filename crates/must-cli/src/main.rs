@@ -1483,6 +1483,7 @@ fn wire_recipes(
                 let script = recipe_cfg
                     .npm_script
                     .as_deref()
+                    .filter(|s| !s.is_empty())
                     .or_else(|| recipe_cfg.resolved_script().map(String::as_str))
                     .unwrap_or(name.as_str());
                 let mut r = NpmRecipe::new(name.clone(), expand(script));
@@ -1490,6 +1491,7 @@ fn wire_recipes(
                 r.workdir = recipe_cfg
                     .workdir
                     .as_deref()
+                    .filter(|s| !s.is_empty())
                     .or(recipe_cfg.package.as_deref())
                     .map(expand)
                     .unwrap_or_else(|| ".".to_string());
@@ -1566,6 +1568,7 @@ fn wire_recipes(
                 r.context = recipe_cfg
                     .context
                     .as_deref()
+                    .filter(|s| !s.is_empty())
                     .or(recipe_cfg.package.as_deref())
                     .map(expand)
                     .unwrap_or_else(|| ".".to_string());

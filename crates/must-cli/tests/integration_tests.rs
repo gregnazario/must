@@ -695,6 +695,28 @@ workdir = "packages/api"
 }
 
 #[test]
+fn test_npm_empty_values_behave_like_unset_ones() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "web"
+
+[recipe.bundle]
+type = "npm"
+npm_script = ""
+workdir = ""
+script = "build"
+"#,
+        "bundle",
+    );
+    assert!(
+        stdout.contains("[dry-run] npm run build (in .)"),
+        "empty npm_script and workdir should fall back like unset ones\nstdout: {stdout}"
+    );
+}
+
+#[test]
 fn test_npm_recipe_still_accepts_script() {
     let dir = tempfile::TempDir::new().unwrap();
     let stdout = dry_run(
@@ -977,6 +999,11 @@ fn test_c_bin_recipe_local() {
             .map(|s| s.success())
             .unwrap_or(false);
     if !cc_available {
+        eprintln!("skipping test_c_bin_recipe_local: no C compiler found");
+        return;
+    }
+    // Skip if no C compiler available on host
+    if !c_compiler_available() {
         eprintln!("skipping test_c_bin_recipe_local: no C compiler found");
         return;
     }
