@@ -175,12 +175,19 @@ pub fn write_executable(path: &Path, contents: &[u8]) -> Result<()> {
         .spawn()
         .map_err(Error::Io)?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
-    stdin.write_all(contents).map_err(Error::Io)?;
+    let write = stdin.write_all(contents);
     drop(stdin);
     let output = child.wait_with_output().map_err(Error::Io)?;
-    if !output.status.success() {
+    let reason = match write {
+        Err(e) => Some(e.to_string()),
+        Ok(()) if !output.status.success() => {
+            Some(format!("exit code {}", output.status.code().unwrap_or(-1)))
+        }
+        Ok(()) => None,
+    };
+    if let Some(reason) = reason {
         return Err(Error::Io(std::io::Error::other(format!(
-            "failed to write {}: {}",
+            "failed to write {}: {reason}: {}",
             path.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         ))));
@@ -232,7 +239,26 @@ mod tests {
     fn write_executable_reports_a_failed_write() {
         let tmp = tempfile::TempDir::new().unwrap();
         let missing = tmp.path().join("missing").join("tool");
-        assert!(write_executable(&missing, b"x").is_err());
+        let err = write_executable(&missing, b"x").unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("No such file or directory"),
+            "the error should carry the child's stderr: {message}"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_executable_reports_a_write_that_fails_part_way() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let missing = tmp.path().join("missing").join("tool");
+        let larger_than_the_pipe = vec![b'#'; 4 * 1024 * 1024];
+        let err = write_executable(&missing, &larger_than_the_pipe).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("No such file or directory"),
+            "the error should still say why the child exited: {message}"
+        );
     }
 
     #[test]
