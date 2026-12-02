@@ -99,28 +99,31 @@ fn add_linker_env(
     }
 }
 
-fn hint_at_cross_test_runner(
-    err: Error,
+fn append_hint(stderr: &mut String, hint: &str) {
+    if !stderr.is_empty() && !stderr.ends_with('\n') {
+        stderr.push('\n');
+    }
+    stderr.push_str(hint);
+}
+
+fn cross_test_runner_hint(
+    stdout: &str,
+    stderr: &str,
     cross: &HashMap<String, CrossConfig>,
     ctx: &BuildContext,
-) -> Error {
-    match err {
-        Error::RecipeFailed {
-            name,
-            code,
-            mut stderr,
-        } if ctx.target != "host" && cross_program(cross, ctx) == "cargo" => {
-            if !stderr.is_empty() && !stderr.ends_with('\n') {
-                stderr.push('\n');
-            }
-            stderr.push_str(&format!(
-                "hint: tests built for '{}' cannot usually run on this host; configure a runner for the target in .cargo/config.toml, or set cross = \"container\"",
-                ctx.target
-            ));
-            Error::RecipeFailed { name, code, stderr }
-        }
-        other => other,
+) -> Option<String> {
+    if ctx.target == "host" || cross_program(cross, ctx) != "cargo" {
+        return None;
     }
+    let results_were_printed = stdout.contains("test result:");
+    let binary_did_not_start = stderr.contains("process didn't exit successfully")
+        || stderr.contains("could not execute process");
+    (binary_did_not_start && !results_were_printed).then(|| {
+        format!(
+            "hint: tests built for '{}' cannot usually run on this host; configure a runner for the target in .cargo/config.toml, or set cross = \"container\"",
+            ctx.target
+        )
+    })
 }
 
 fn check_rust_target(ctx: &BuildContext, program: &str) -> Result<()> {
@@ -155,6 +158,7 @@ fn run_cargo_step(
     workdir: Option<&str>,
     args: Vec<String>,
     env: &HashMap<String, String>,
+    failure_hint: impl Fn(&str, &str) -> Option<String>,
 ) -> Result<RecipeOutput> {
     let program = cross_program(cross, ctx);
     if ctx.dry_run {
@@ -175,7 +179,7 @@ fn run_cargo_step(
     let mut extra_env = env.clone();
     add_linker_env(cross, ctx, discovered_linker(ctx), &mut extra_env);
     let dir = cargo_dir(workdir, ctx);
-    run_cargo(program, &args, &dir, ctx, &extra_env)
+    run_cargo(program, &args, &dir, ctx, &extra_env, failure_hint)
 }
 
 fn run_cargo(
@@ -184,6 +188,7 @@ fn run_cargo(
     dir: &Path,
     ctx: &BuildContext,
     extra_env: &HashMap<String, String>,
+    failure_hint: impl Fn(&str, &str) -> Option<String>,
 ) -> Result<RecipeOutput> {
     let hint = if program == "cross" {
         "Install cross: https://cross.rs/"
@@ -203,21 +208,24 @@ fn run_cargo(
     }
     let out = run_command(&mut cmd, program, hint)?;
     let duration_ms = start.elapsed().as_millis() as u64;
-
-    if !out.status.success() {
-        return Err(Error::RecipeFailed {
-            name: program.to_string(),
-            code: out.status.code().unwrap_or(-1),
+    if out.status.success() {
+        return Ok(RecipeOutput {
+            recipe_name: program.to_string(),
+            from_cache: false,
+            outputs: Vec::new(),
+            stdout: out.stdout,
             stderr: out.stderr,
+            duration_ms,
         });
     }
-    Ok(RecipeOutput {
-        recipe_name: program.to_string(),
-        from_cache: false,
-        outputs: Vec::new(),
-        stdout: out.stdout,
-        stderr: out.stderr,
-        duration_ms,
+    let mut stderr = out.stderr;
+    if let Some(line) = failure_hint(&out.stdout, &stderr) {
+        append_hint(&mut stderr, &line);
+    }
+    Err(Error::RecipeFailed {
+        name: program.to_string(),
+        code: out.status.code().unwrap_or(-1),
+        stderr,
     })
 }
 
@@ -333,8 +341,14 @@ impl Recipe for RustBinRecipe {
         }
         args.extend(target_args(ctx));
 
-        let mut result =
-            run_cargo_step(ctx, &self.cross, self.workdir.as_deref(), args, &self.env)?;
+        let mut result = run_cargo_step(
+            ctx,
+            &self.cross,
+            self.workdir.as_deref(),
+            args,
+            &self.env,
+            |_, _| None,
+        )?;
         result.recipe_name = self.name.clone();
         result.outputs = self.outputs(ctx)?;
         Ok(result)
@@ -415,8 +429,14 @@ impl Recipe for RustLibRecipe {
             args.push("--release".to_string());
         }
         args.extend(target_args(ctx));
-        let mut result =
-            run_cargo_step(ctx, &self.cross, self.workdir.as_deref(), args, &self.env)?;
+        let mut result = run_cargo_step(
+            ctx,
+            &self.cross,
+            self.workdir.as_deref(),
+            args,
+            &self.env,
+            |_, _| None,
+        )?;
         result.recipe_name = self.name.clone();
         Ok(result)
     }
@@ -496,8 +516,14 @@ impl Recipe for RustTestRecipe {
             args.push(filter.clone());
         }
         args.extend(target_args(ctx));
-        let result = run_cargo_step(ctx, &self.cross, self.workdir.as_deref(), args, &self.env)
-            .map_err(|err| hint_at_cross_test_runner(err, &self.cross, ctx));
+        let result = run_cargo_step(
+            ctx,
+            &self.cross,
+            self.workdir.as_deref(),
+            args,
+            &self.env,
+            |stdout, stderr| cross_test_runner_hint(stdout, stderr, &self.cross, ctx),
+        );
         let mut result = result?;
         result.recipe_name = self.name.clone();
         Ok(result)
@@ -679,30 +705,94 @@ mod tests {
     }
 
     #[test]
-    fn failed_cross_test_names_the_ways_to_run_it() {
-        let failure = || Error::RecipeFailed {
-            name: "cargo".to_string(),
-            code: 101,
-            stderr: "exec format error".to_string(),
+    fn runner_hint_only_follows_a_test_binary_that_did_not_start() {
+        let c = cross_target_context("x86_64-unknown-linux-gnu");
+        let hint = |stdout: &str, stderr: &str| {
+            cross_test_runner_hint(stdout, stderr, &HashMap::new(), &c)
         };
-        let c = cross_target_context("aarch64-unknown-linux-gnu");
-        let err = hint_at_cross_test_runner(failure(), &HashMap::new(), &c);
-        let Error::RecipeFailed { stderr, .. } = err else {
-            panic!("expected the recipe failure to be kept");
-        };
-        assert!(stderr.starts_with("exec format error\n"), "{stderr}");
-        assert!(stderr.contains(".cargo/config.toml"), "{stderr}");
-        assert!(stderr.contains("cross = \"container\""), "{stderr}");
+        let binary = "/p/target/x86_64-unknown-linux-gnu/debug/deps/app-1a2b";
+        let not_executable = format!(
+            "error: test failed, to rerun pass `--lib`\n\nCaused by:\n  process didn't exit successfully: `{binary}` (exit status: 126)"
+        );
+        let runner_missing = "error: test failed, to rerun pass `--lib`\n\nCaused by:\n  could not execute process `qemu-x86_64 /p/app-1a2b` (never executed)\n\nCaused by:\n  No such file or directory (os error 2)";
+        let tests_ran = "running 1 test\ntest x ... FAILED\n\nfailures:\n    test x\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s";
+        let did_not_compile = "error[E0425]: cannot find function\nerror: could not compile `app` (lib test) due to 1 previous error";
+        let only_the_error_line = "error: test failed, to rerun pass `--lib`";
 
-        let unchanged = |ctx: &BuildContext, cross: &HashMap<String, CrossConfig>| {
-            let err = hint_at_cross_test_runner(failure(), cross, ctx);
-            let Error::RecipeFailed { stderr, .. } = err else {
-                panic!("expected the recipe failure to be kept");
-            };
-            assert_eq!(stderr, "exec format error");
+        for stderr in [&not_executable, runner_missing] {
+            let hint = hint("", stderr).unwrap_or_else(|| panic!("no hint for\n{stderr}"));
+            assert!(
+                hint.contains("built for 'x86_64-unknown-linux-gnu'"),
+                "{hint}"
+            );
+            assert!(hint.contains(".cargo/config.toml"), "{hint}");
+            assert!(hint.contains("cross = \"container\""), "{hint}");
+        }
+        assert_eq!(hint(tests_ran, only_the_error_line), None, "a test failed");
+        assert_eq!(hint("", did_not_compile), None, "the tests did not compile");
+        assert_eq!(
+            hint("test result: ok.", &not_executable),
+            None,
+            "results were printed"
+        );
+        assert_eq!(
+            cross_test_runner_hint("", &not_executable, &HashMap::new(), &ctx()),
+            None,
+            "the host can run its own tests"
+        );
+        assert_eq!(
+            cross_test_runner_hint(
+                "",
+                &not_executable,
+                &cross("x86_64-unknown-linux-gnu", None, true),
+                &c
+            ),
+            None,
+            "cross runs the tests in a container"
+        );
+    }
+
+    #[cfg(unix)]
+    fn failed_step_stderr(
+        ctx: &BuildContext,
+        script: &str,
+        failure_hint: impl Fn(&str, &str) -> Option<String>,
+    ) -> String {
+        let args = ["-c".to_string(), script.to_string()];
+        let err = run_cargo(
+            "/bin/sh",
+            &args,
+            Path::new("/tmp"),
+            ctx,
+            &HashMap::new(),
+            failure_hint,
+        )
+        .expect_err("the step should fail");
+        let Error::RecipeFailed { name, stderr, .. } = err else {
+            panic!("expected the failed step to be reported, got {err:?}");
         };
-        unchanged(&ctx(), &HashMap::new());
-        unchanged(&c, &cross("aarch64-unknown-linux-gnu", None, true));
+        assert_eq!(name, "/bin/sh");
+        stderr
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_step_ends_with_the_hint_its_failure_asked_for() {
+        let without_hint = failed_step_stderr(&ctx(), "echo trouble >&2; exit 1", |_, _| None);
+        assert_eq!(without_hint, "trouble\n");
+        let with_hint = failed_step_stderr(&ctx(), "printf trouble >&2; exit 1", |_, _| {
+            Some("hint: do this".to_string())
+        });
+        assert_eq!(with_hint, "trouble\nhint: do this");
+        let c = cross_target_context("x86_64-unknown-linux-gnu");
+        let script = "echo 'process didn'\\''t exit successfully' >&2; exit 101";
+        let stderr = failed_step_stderr(&c, script, |out, err| {
+            cross_test_runner_hint(out, err, &HashMap::new(), &c)
+        });
+        assert_eq!(
+            stderr,
+            "process didn't exit successfully\nhint: tests built for 'x86_64-unknown-linux-gnu' cannot usually run on this host; configure a runner for the target in .cargo/config.toml, or set cross = \"container\""
+        );
     }
 
     #[test]

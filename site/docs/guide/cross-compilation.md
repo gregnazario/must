@@ -55,7 +55,7 @@ package = "cli"
 - The linker comes from `linker` in the cross table, which overrides a `CARGO_TARGET_<TRIPLE>_LINKER` set in the recipe's `env`. Without one, a compiler named `<triple>-gcc` or `<triple>-clang` found on the machine is used unless the recipe's `env` already sets the linker; otherwise cargo picks its own default
 - With `cross = "container"` none of that is applied: `cross` configures the linker for its image, in `Cross.toml`
 - Before building, `must` checks that the target's standard library is installed and otherwise reports the command to run (`rustup target add <triple>`)
-- `must test --target <triple>` builds the tests for the target and then needs a way to run them: a runner configured in `.cargo/config.toml` (`[target.<triple>] runner = "..."`) or `cross = "container"`. When the built tests cannot be run, `must` reports that alongside cargo's output
+- `must test --target <triple>` builds the tests for the target and then needs a way to run them: a runner configured in `.cargo/config.toml` (`[target.<triple>] runner = "..."`) or `cross = "container"`. When the built test binary cannot be started on this machine, `must` adds a line that says so to cargo's output; failing tests and compile errors are reported as cargo reported them
 
 ### Go
 
