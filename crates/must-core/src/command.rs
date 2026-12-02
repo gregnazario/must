@@ -234,6 +234,15 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"#!/bin/sh\nexit 0\n");
     }
 
+    fn shell_message_for(path: &Path) -> String {
+        let output = shell_command("cat > \"$1\"")
+            .arg("write_executable")
+            .arg(path)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stderr).trim().to_string()
+    }
+
     #[test]
     #[cfg(unix)]
     fn write_executable_reports_a_failed_write() {
@@ -242,7 +251,7 @@ mod tests {
         let err = write_executable(&missing, b"x").unwrap_err();
         let message = err.to_string();
         assert!(
-            message.contains("No such file or directory"),
+            message.contains(&shell_message_for(&missing)),
             "the error should carry the child's stderr: {message}"
         );
     }
@@ -256,7 +265,11 @@ mod tests {
         let err = write_executable(&missing, &larger_than_the_pipe).unwrap_err();
         let message = err.to_string();
         assert!(
-            message.contains("No such file or directory"),
+            message.contains("Broken pipe"),
+            "the write itself should fail: {message}"
+        );
+        assert!(
+            message.contains(&shell_message_for(&missing)),
             "the error should still say why the child exited: {message}"
         );
     }
