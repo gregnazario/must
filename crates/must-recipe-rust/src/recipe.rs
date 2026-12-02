@@ -6,7 +6,7 @@ use must_core::{
     run_command,
 };
 use must_toolchain::{
-    Triple, discover_c_compiler, rust_cross_env, rust_install_hint, rust_target_installed,
+    discover_cross_compiler, rust_cross_env, rust_install_hint, rust_target_installed,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -68,16 +68,13 @@ fn cross_program(cross: &HashMap<String, CrossConfig>, ctx: &BuildContext) -> &'
 }
 
 fn discovered_linker(ctx: &BuildContext) -> Option<String> {
-    Triple::parse(&ctx.target)
-        .ok()
-        .and_then(|triple| discover_c_compiler(&triple))
-        .map(|path| path.display().to_string())
+    discover_cross_compiler(&ctx.target).map(|path| path.display().to_string())
 }
 
 fn add_linker_env(
     cross: &HashMap<String, CrossConfig>,
     ctx: &BuildContext,
-    discovered: Option<String>,
+    discovered: impl FnOnce() -> Option<String>,
     env: &mut HashMap<String, String>,
 ) {
     if ctx.target == "host" {
@@ -92,7 +89,7 @@ fn add_linker_env(
             env.extend(rust_cross_env(&ctx.target, Some(configured)));
         }
         None => {
-            for (key, value) in rust_cross_env(&ctx.target, discovered.as_deref()) {
+            for (key, value) in rust_cross_env(&ctx.target, discovered().as_deref()) {
                 env.entry(key).or_insert(value);
             }
         }
@@ -177,7 +174,7 @@ fn run_cargo_step(
     }
     check_rust_target(ctx, program)?;
     let mut extra_env = env.clone();
-    add_linker_env(cross, ctx, discovered_linker(ctx), &mut extra_env);
+    add_linker_env(cross, ctx, || discovered_linker(ctx), &mut extra_env);
     let dir = cargo_dir(workdir, ctx);
     run_cargo(program, &args, &dir, ctx, &extra_env, failure_hint)
 }
@@ -535,6 +532,7 @@ mod tests {
     use super::*;
     use must_core::Cache;
     use must_core::Recipe;
+    use std::cell::Cell;
     use std::path::PathBuf;
 
     fn ctx() -> BuildContext {
@@ -652,7 +650,7 @@ mod tests {
 
         let other = cross_target_context("x86_64-unknown-linux-gnu");
         let mut env = HashMap::new();
-        add_linker_env(&recipe.cross, &other, None, &mut env);
+        add_linker_env(&recipe.cross, &other, || None, &mut env);
         assert!(env.is_empty(), "{env:?}");
     }
 
@@ -664,7 +662,7 @@ mod tests {
             "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER".to_string(),
             "from-the-recipe-env".to_string(),
         )]);
-        add_linker_env(&table, &c, Some("discovered".to_string()), &mut env);
+        add_linker_env(&table, &c, || Some("discovered".to_string()), &mut env);
         assert_eq!(env["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER"], "wasm-ld");
     }
 
@@ -676,7 +674,7 @@ mod tests {
         add_linker_env(
             &HashMap::new(),
             &c,
-            Some("discovered".to_string()),
+            || Some("discovered".to_string()),
             &mut env,
         );
         assert_eq!(env[key], "from-the-recipe-env");
@@ -685,7 +683,7 @@ mod tests {
         add_linker_env(
             &HashMap::new(),
             &c,
-            Some("discovered".to_string()),
+            || Some("discovered".to_string()),
             &mut empty,
         );
         assert_eq!(empty[key], "discovered");
@@ -696,12 +694,61 @@ mod tests {
         let table = cross("wasm32-unknown-unknown", Some("wasm-ld"), true);
         let c = cross_target_context("wasm32-unknown-unknown");
         let mut env = HashMap::new();
-        add_linker_env(&table, &c, Some("discovered".to_string()), &mut env);
+        add_linker_env(&table, &c, || Some("discovered".to_string()), &mut env);
         assert!(env.is_empty(), "{env:?}");
 
         let mut host = HashMap::new();
-        add_linker_env(&table, &ctx(), Some("discovered".to_string()), &mut host);
+        add_linker_env(&table, &ctx(), || Some("discovered".to_string()), &mut host);
         assert!(host.is_empty(), "{host:?}");
+    }
+
+    #[test]
+    fn the_linker_is_only_looked_up_when_it_is_used() {
+        let c = cross_target_context("wasm32-unknown-unknown");
+        let key = "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER";
+        let lookups = Cell::new(0);
+        let discover = || {
+            lookups.set(lookups.get() + 1);
+            Some("discovered".to_string())
+        };
+
+        let mut container = HashMap::new();
+        add_linker_env(
+            &cross("wasm32-unknown-unknown", None, true),
+            &c,
+            discover,
+            &mut container,
+        );
+        assert_eq!(
+            (lookups.get(), container.is_empty()),
+            (0, true),
+            "container build"
+        );
+
+        let mut configured = HashMap::new();
+        add_linker_env(
+            &cross("wasm32-unknown-unknown", Some("wasm-ld"), false),
+            &c,
+            discover,
+            &mut configured,
+        );
+        assert_eq!(
+            (lookups.get(), configured.get(key).map(String::as_str)),
+            (0, Some("wasm-ld")),
+            "the cross table names the linker"
+        );
+
+        let mut host = HashMap::new();
+        add_linker_env(&HashMap::new(), &ctx(), discover, &mut host);
+        assert_eq!((lookups.get(), host.is_empty()), (0, true), "host build");
+
+        let mut discovered = HashMap::new();
+        add_linker_env(&HashMap::new(), &c, discover, &mut discovered);
+        assert_eq!(
+            (lookups.get(), discovered.get(key).map(String::as_str)),
+            (1, Some("discovered")),
+            "nothing else names the linker"
+        );
     }
 
     #[test]

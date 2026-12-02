@@ -1530,6 +1530,7 @@ name = "must-toolchain"
 version = "1.0.0"
 dependencies = [
  "must-core",
+ "tempfile",
 ]
 
 [[package]]
