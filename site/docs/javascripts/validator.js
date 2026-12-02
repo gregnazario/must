@@ -164,10 +164,11 @@
             let reqs = REQUIRED_FIELDS[typeVal] || [];
             if (PACKAGE_TYPES.includes(typeVal))
                 reqs = ["package"];
-            if ((typeVal === "shell" || typeVal === "bridge") && (fields.script_win || fields.scripts)) {
+            const hasOsScripts = fields.script_win || fields.scripts || parsed.sections[`${section}.scripts`];
+            if ((typeVal === "shell" || typeVal === "bridge") && hasOsScripts) {
                 reqs = [];
             }
-            if (typeVal === "npm" && !fields.npm_script && !fields.script) {
+            if (typeVal === "npm" && !fields.npm_script && !fields.script && !hasOsScripts) {
                 reqs = ["npm_script or script"];
             }
             for (const req of reqs) {
