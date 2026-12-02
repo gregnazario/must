@@ -1482,7 +1482,9 @@ name = "must-recipe-rust"
 version = "1.0.0"
 dependencies = [
  "must-cache",
+ "must-config",
  "must-core",
+ "must-toolchain",
  "tempfile",
 ]
 
@@ -1528,6 +1530,7 @@ name = "must-toolchain"
 version = "1.0.0"
 dependencies = [
  "must-core",
+ "tempfile",
 ]
 
 [[package]]

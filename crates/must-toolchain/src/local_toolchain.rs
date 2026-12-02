@@ -2,24 +2,24 @@ use crate::triple::{Arch, Os, Triple};
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Produce the environment variables needed to cross-compile Rust for `triple`.
+/// Produce the environment variables needed to cross-compile Rust for `target`.
 ///
-/// Sets `CARGO_TARGET_<TRIPLE_UPPER>_LINKER` if `linker` is `Some`.
-/// `TRIPLE_UPPER` is `triple.raw` with hyphens replaced by underscores and uppercased.
+/// Sets `CARGO_TARGET_<TARGET_UPPER>_LINKER` if `linker` is `Some`.
+/// `TARGET_UPPER` is `target` with hyphens replaced by underscores and uppercased.
 ///
-/// For the host sentinel (`triple.raw == "host"`), an empty map is returned since
+/// For the host sentinel (`target == "host"`), an empty map is returned since
 /// no special cross-compilation environment is needed.
-pub fn rust_cross_env(triple: &Triple, linker: Option<&str>) -> HashMap<String, String> {
+pub fn rust_cross_env(target: &str, linker: Option<&str>) -> HashMap<String, String> {
     let mut env = HashMap::new();
 
-    if triple.is_host() {
+    if target == "host" {
         return env;
     }
 
     if let Some(linker_path) = linker {
         let key = format!(
             "CARGO_TARGET_{}_LINKER",
-            triple.raw.replace('-', "_").to_uppercase()
+            target.replace('-', "_").to_uppercase()
         );
         env.insert(key, linker_path.to_string());
     }
@@ -157,8 +157,7 @@ mod tests {
 
     #[test]
     fn test_rust_cross_env_aarch64_with_linker() {
-        let triple = Triple::parse("aarch64-unknown-linux-gnu").unwrap();
-        let env = rust_cross_env(&triple, Some("aarch64-linux-gnu-gcc"));
+        let env = rust_cross_env("aarch64-unknown-linux-gnu", Some("aarch64-linux-gnu-gcc"));
         assert!(
             env.contains_key("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"),
             "expected CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER, got: {:?}",
@@ -172,15 +171,13 @@ mod tests {
 
     #[test]
     fn test_rust_cross_env_no_linker_returns_empty() {
-        let triple = Triple::parse("aarch64-unknown-linux-gnu").unwrap();
-        let env = rust_cross_env(&triple, None);
+        let env = rust_cross_env("aarch64-unknown-linux-gnu", None);
         assert!(env.is_empty());
     }
 
     #[test]
     fn test_rust_cross_env_x86_64_with_linker() {
-        let triple = Triple::parse("x86_64-unknown-linux-gnu").unwrap();
-        let env = rust_cross_env(&triple, Some("x86_64-linux-gnu-gcc"));
+        let env = rust_cross_env("x86_64-unknown-linux-gnu", Some("x86_64-linux-gnu-gcc"));
         assert!(env.contains_key("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"));
         assert_eq!(
             env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"],
@@ -190,8 +187,7 @@ mod tests {
 
     #[test]
     fn test_rust_cross_env_host_returns_empty() {
-        let triple = Triple::host();
-        let env = rust_cross_env(&triple, Some("some-linker"));
+        let env = rust_cross_env("host", Some("some-linker"));
         assert!(env.is_empty());
     }
 
@@ -286,8 +282,7 @@ mod tests {
     #[test]
     fn test_rust_cross_env_with_linker_produces_uppercased_key() {
         // Verify the key format: CARGO_TARGET_<TRIPLE_UPPER>_LINKER
-        let triple = Triple::parse("x86_64-unknown-linux-musl").unwrap();
-        let env = rust_cross_env(&triple, Some("/usr/bin/musl-gcc"));
+        let env = rust_cross_env("x86_64-unknown-linux-musl", Some("/usr/bin/musl-gcc"));
         let key = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER";
         assert!(
             env.contains_key(key),

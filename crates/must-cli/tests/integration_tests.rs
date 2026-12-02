@@ -939,6 +939,174 @@ sources = ["src/a.c", "src/b.c"]
 }
 
 #[test]
+fn test_rust_target_is_passed_to_cargo() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Mustfile.toml"),
+        r#"[project]
+name = "crosstest"
+
+[recipe.cli]
+type    = "rust-bin"
+package = "cli"
+
+[recipe.cli.cross]
+"x86_64-pc-windows-msvc" = { cross = "container" }
+"aarch64-unknown-linux-gnu" = { linker = "aarch64-linux-gnu-gcc" }
+"#,
+    )
+    .unwrap();
+    let dry = |target: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+            .args([
+                "--file",
+                &dir.path().join("Mustfile.toml").to_string_lossy(),
+                "--dry-run",
+                "--target",
+                target,
+                "cli",
+            ])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "dry run for {target}\n{text}");
+        text
+    };
+    let container = dry("x86_64-pc-windows-msvc");
+    assert!(
+        container.contains("[dry-run] cross build -p cli --target x86_64-pc-windows-msvc"),
+        "cross = \"container\" should run the cross tool\n{container}"
+    );
+    let linux = dry("aarch64-unknown-linux-gnu");
+    assert!(
+        linux.contains("[dry-run] cargo build -p cli --target aarch64-unknown-linux-gnu"),
+        "the target should reach cargo\n{linux}"
+    );
+    let host = dry("host");
+    assert!(
+        host.contains("[dry-run] cargo build -p cli\n"),
+        "the host build should stay unchanged\n{host}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cross_is_started_with_the_process_environment() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    let record = root.join("cross-saw.txt");
+    let shim = root.join("bin");
+    std::fs::create_dir_all(&shim).unwrap();
+    must_core::write_executable(
+        &shim.join("cross"),
+        format!(
+            "#!/bin/sh\n{{ for arg; do printf 'arg %s\\n' \"$arg\"; done\nprintf 'PATH %s\\nHOME %s\\nDOCKER_HOST %s\\nCROSS_CONTAINER_OPTS %s\\n' \"$PATH\" \"$HOME\" \"$DOCKER_HOST\" \"$CROSS_CONTAINER_OPTS\"; }} > '{}'\n",
+            record.display()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Mustfile.toml"),
+        r#"[project]
+name = "crosstest"
+
+[recipe.cli]
+type    = "rust-bin"
+package = "cli"
+
+[recipe.cli.cross]
+"x86_64-unknown-linux-gnu" = { cross = "container" }
+"#,
+    )
+    .unwrap();
+
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let path = format!("{}:{}", shim.display(), std::env::var("PATH").unwrap());
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "cli",
+        ])
+        .current_dir(root)
+        .env("PATH", &path)
+        .env("HOME", &home)
+        .env("DOCKER_HOST", "tcp://docker.example:2375")
+        .env("CROSS_CONTAINER_OPTS", "--network=host")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "the cross tool should have been run\n{text}"
+    );
+    let seen = std::fs::read_to_string(&record).unwrap_or_else(|e| {
+        panic!("the cross tool did not record what it was started with: {e}\n{text}")
+    });
+    assert_eq!(
+        seen,
+        format!(
+            "arg build\narg -p\narg cli\narg --target\narg x86_64-unknown-linux-gnu\nPATH {path}\nHOME {}\nDOCKER_HOST tcp://docker.example:2375\nCROSS_CONTAINER_OPTS --network=host\n",
+            home.display()
+        ),
+        "cross should see the environment must was started with"
+    );
+}
+
+#[test]
+fn test_zig_target_is_passed_to_zig() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Mustfile.toml"),
+        r#"[project]
+name = "zigtest"
+
+[recipe.build]
+type    = "zig-bin"
+package = "src/main.zig"
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &dir.path().join("Mustfile.toml").to_string_lossy(),
+            "--dry-run",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+            "build",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "zig dry run\n{text}");
+    assert!(
+        text.contains(
+            "[dry-run] zig build src/main.zig -Doptimize=ReleaseSafe -Dtarget=aarch64-linux-gnu"
+        ),
+        "the target should reach zig\n{text}"
+    );
+}
+
+#[test]
 fn test_c_cflags_reach_the_command() {
     let dir = tempfile::TempDir::new().unwrap();
     let stdout = dry_run(

@@ -4,33 +4,28 @@ use std::process::Command;
 
 /// Check if a Rust target is installed via rustup.
 ///
-/// Runs `rustup target list --installed` and checks if `triple.raw` appears in the output.
-/// Returns `false` (not an error) if rustup is not available or if the triple is `"host"`.
-pub fn rust_target_installed(triple: &Triple) -> bool {
-    if triple.is_host() {
-        // Host target is always "installed".
-        return true;
+/// Runs `rustup target list --installed` and checks if `target` appears in the
+/// output. Returns `None` when rustup is not available; `"host"` is always installed.
+pub fn rust_target_installed(target: &str) -> Option<bool> {
+    if target == "host" {
+        return Some(true);
     }
 
-    let output = match Command::new("rustup")
+    let output = Command::new("rustup")
         .args(["target", "list", "--installed"])
         .output()
-    {
-        Ok(o) => o,
-        Err(_) => return false,
-    };
-
+        .ok()?;
     if !output.status.success() {
-        return false;
+        return None;
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout.lines().any(|line| line.trim() == triple.raw)
+    Some(stdout.lines().any(|line| line.trim() == target))
 }
 
 /// Get the install hint for a missing Rust target.
-pub fn rust_install_hint(triple: &Triple) -> String {
-    format!("Run: rustup target add {}", triple.raw)
+pub fn rust_install_hint(target: &str) -> String {
+    format!("Run: rustup target add {target}")
 }
 
 /// Check if Go is installed by running `go version`.
@@ -49,6 +44,15 @@ pub fn go_install_hint() -> String {
 
 /// Search PATH for a binary with the given name. Returns the full path if found.
 fn which_in_path(name: &str) -> Option<PathBuf> {
+    which_in(
+        std::env::var_os("PATH")
+            .iter()
+            .flat_map(|p| std::env::split_paths(p)),
+        name,
+    )
+}
+
+fn which_in(dirs: impl IntoIterator<Item = PathBuf>, name: &str) -> Option<PathBuf> {
     let candidates = if cfg!(windows) {
         vec![
             name.to_string(),
@@ -59,11 +63,28 @@ fn which_in_path(name: &str) -> Option<PathBuf> {
     } else {
         vec![name.to_string()]
     };
-    std::env::var_os("PATH")
-        .iter()
-        .flat_map(|p| std::env::split_paths(p))
+    dirs.into_iter()
         .flat_map(|dir| candidates.iter().map(move |c| dir.join(c)))
         .find(|p| p.is_file())
+}
+
+/// The directories searched for a toolchain that is not on the PATH.
+fn toolchain_dirs() -> Vec<PathBuf> {
+    #[cfg(unix)]
+    let mut dirs = vec![
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/opt/homebrew/opt/llvm/bin"),
+    ];
+    #[cfg(windows)]
+    let mut dirs: Vec<PathBuf> = Vec::new();
+
+    #[cfg(unix)]
+    for version in 14..=17u32 {
+        dirs.push(PathBuf::from(format!("/usr/lib/llvm-{}/bin", version)));
+    }
+    dirs
 }
 
 /// Scan for a C cross-compiler for the given triple.
@@ -76,44 +97,28 @@ fn which_in_path(name: &str) -> Option<PathBuf> {
 ///
 /// Returns the full path to the first found compiler, or `None`.
 pub fn discover_c_compiler(triple: &Triple) -> Option<PathBuf> {
-    let candidates = [
-        format!("{}-gcc", triple.raw),
-        format!("{}-clang", triple.raw),
-    ];
+    discover_cross_compiler(&triple.raw)
+}
 
-    let search_dirs: Vec<PathBuf> = {
-        #[cfg(unix)]
-        let mut dirs = vec![
-            PathBuf::from("/usr/bin"),
-            PathBuf::from("/usr/local/bin"),
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/opt/homebrew/opt/llvm/bin"),
-        ];
-        #[cfg(windows)]
-        let mut dirs: Vec<PathBuf> = Vec::new();
+/// Scan for a C cross-compiler for a target, in the places
+/// [`discover_c_compiler`] searches.
+///
+/// The target is used as written, so `<target>-gcc` and `<target>-clang` are
+/// also found for targets that [`Triple::parse`] rejects, such as
+/// `armv7-unknown-linux-gnueabihf`.
+pub fn discover_cross_compiler(target: &str) -> Option<PathBuf> {
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .iter()
+        .flat_map(|p| std::env::split_paths(p))
+        .chain(toolchain_dirs())
+        .collect();
+    cross_compiler_in(target, &dirs)
+}
 
-        #[cfg(unix)]
-        for version in 14..=17u32 {
-            dirs.push(PathBuf::from(format!("/usr/lib/llvm-{}/bin", version)));
-        }
-        dirs
-    };
-
-    for candidate in &candidates {
-        // First check PATH
-        if let Some(path) = which_in_path(candidate) {
-            return Some(path);
-        }
-        // Then check explicit directories
-        for dir in &search_dirs {
-            let path = dir.join(candidate);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-    }
-
-    None
+fn cross_compiler_in(target: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    [format!("{target}-gcc"), format!("{target}-clang")]
+        .into_iter()
+        .find_map(|name| which_in(dirs.iter().cloned(), &name))
 }
 
 /// Check if any C compiler is available for this triple.
@@ -160,16 +165,14 @@ mod tests {
 
     #[test]
     fn test_rust_install_hint_contains_rustup_target_add() {
-        let triple = Triple::parse("aarch64-unknown-linux-gnu").unwrap();
-        let hint = rust_install_hint(&triple);
+        let hint = rust_install_hint("aarch64-unknown-linux-gnu");
         assert!(hint.contains("rustup target add"));
         assert!(hint.contains("aarch64-unknown-linux-gnu"));
     }
 
     #[test]
     fn test_rust_install_hint_host() {
-        let triple = Triple::host();
-        let hint = rust_install_hint(&triple);
+        let hint = rust_install_hint("host");
         assert!(hint.contains("rustup target add"));
         assert!(hint.contains("host"));
     }
@@ -185,14 +188,12 @@ mod tests {
     // but we verify they don't panic.
     #[test]
     fn test_rust_target_installed_does_not_panic() {
-        let triple = Triple::parse("x86_64-unknown-linux-gnu").unwrap();
-        let _ = rust_target_installed(&triple);
+        let _ = rust_target_installed("x86_64-unknown-linux-gnu");
     }
 
     #[test]
     fn test_rust_target_installed_host_returns_true() {
-        let triple = Triple::host();
-        assert!(rust_target_installed(&triple));
+        assert_eq!(rust_target_installed("host"), Some(true));
     }
 
     #[test]
@@ -204,6 +205,30 @@ mod tests {
     fn test_discover_c_compiler_host_does_not_panic() {
         let triple = Triple::host();
         let _ = c_compiler_available(&triple);
+    }
+
+    #[test]
+    fn cross_compiler_is_found_for_a_target_the_parser_rejects() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dirs = [tmp.path().join("first"), tmp.path().join("second")];
+        for dir in &dirs {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let target = "armv7-unknown-linux-gnueabihf";
+        assert!(Triple::parse(target).is_err());
+        assert_eq!(cross_compiler_in(target, &dirs), None);
+
+        let clang = dirs[1].join(format!("{target}-clang"));
+        std::fs::write(&clang, "").unwrap();
+        assert_eq!(cross_compiler_in(target, &dirs), Some(clang));
+
+        let gcc = dirs[0].join(format!("{target}-gcc"));
+        std::fs::write(&gcc, "").unwrap();
+        assert_eq!(
+            cross_compiler_in(target, &dirs),
+            Some(gcc),
+            "-gcc is preferred over -clang wherever either is"
+        );
     }
 
     #[test]

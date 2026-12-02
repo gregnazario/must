@@ -7,3 +7,6 @@ repository.workspace = true
 
 [dependencies]
 must-core = { path = "../must-core" }
+
+[dev-dependencies]
+tempfile.workspace = true
