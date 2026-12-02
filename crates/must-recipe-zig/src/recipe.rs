@@ -11,20 +11,35 @@ use std::time::Instant;
 fn zig_os(part: &str) -> Option<String> {
     match part {
         "darwin" => Some("macos".to_string()),
-        "linux" | "windows" | "macos" | "freebsd" | "netbsd" | "openbsd" | "none" | "wasi" => {
-            Some(part.to_string())
-        }
+        "unknown" | "none" => Some("freestanding".to_string()),
+        "linux" | "windows" | "macos" | "ios" | "freebsd" | "netbsd" | "openbsd"
+        | "freestanding" | "wasi" => Some(part.to_string()),
         _ => None,
+    }
+}
+
+fn zig_abi(part: &str) -> Option<&str> {
+    match part {
+        "unknown" => None,
+        "elf" => Some("none"),
+        "sim" => Some("simulator"),
+        other => Some(other),
     }
 }
 
 fn zig_target(target: &str) -> String {
     let parts: Vec<&str> = target.split('-').collect();
-    let Some((index, os)) = (1..parts.len()).find_map(|i| zig_os(parts[i]).map(|os| (i, os)))
+    let systems: Vec<(usize, String)> = (1..parts.len())
+        .filter_map(|i| zig_os(parts[i]).map(|os| (i, os)))
+        .collect();
+    let Some((index, os)) = systems
+        .iter()
+        .find(|(_, os)| os != "freestanding")
+        .or(systems.last())
     else {
         return target.to_string();
     };
-    match parts.get(index + 1) {
+    match parts.get(*index + 1).and_then(|abi| zig_abi(abi)) {
         Some(abi) => format!("{}-{os}-{abi}", parts[0]),
         None => format!("{}-{os}", parts[0]),
     }
@@ -255,16 +270,45 @@ mod tests {
         }
     }
 
+    const LLVM_TRIPLES: [(&str, &str); 10] = [
+        ("aarch64-unknown-linux-gnu", "aarch64-linux-gnu"),
+        ("x86_64-pc-windows-msvc", "x86_64-windows-msvc"),
+        ("x86_64-apple-darwin", "x86_64-macos"),
+        ("aarch64-linux-gnu", "aarch64-linux-gnu"),
+        ("aarch64-apple-ios", "aarch64-ios"),
+        ("aarch64-apple-ios-sim", "aarch64-ios-simulator"),
+        ("wasm32-unknown-unknown", "wasm32-freestanding"),
+        ("wasm32-unknown-wasi", "wasm32-wasi"),
+        ("x86_64-unknown-none", "x86_64-freestanding"),
+        ("riscv32-unknown-none-elf", "riscv32-freestanding-none"),
+    ];
+
     #[test]
     fn llvm_triples_are_rewritten_in_zig_syntax() {
-        for (llvm, zig) in [
-            ("aarch64-unknown-linux-gnu", "aarch64-linux-gnu"),
-            ("x86_64-pc-windows-msvc", "x86_64-windows-msvc"),
-            ("x86_64-apple-darwin", "x86_64-macos"),
-            ("aarch64-linux-gnu", "aarch64-linux-gnu"),
-            ("wasm32-unknown-unknown", "wasm32-unknown-unknown"),
-        ] {
+        for (llvm, zig) in LLVM_TRIPLES {
             assert_eq!(zig_target(llvm), zig, "for {llvm}");
+        }
+    }
+
+    #[test]
+    fn rewritten_targets_are_accepted_by_zig() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let source = tmp.path().join("empty.zig");
+        std::fs::write(&source, "pub fn main() void {}\n").unwrap();
+        for (llvm, _) in LLVM_TRIPLES {
+            let zig = zig_target(llvm);
+            let status = Command::new("zig")
+                .args(["build-exe", "-target", &zig, "-fno-emit-bin"])
+                .arg(&source)
+                .status();
+            match status {
+                Ok(status) => assert!(status.success(), "zig rejected {llvm} -> {zig}"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    eprintln!("skipping rewritten_targets_are_accepted_by_zig: zig not installed");
+                    return;
+                }
+                Err(e) => panic!("could not run zig: {e}"),
+            }
         }
     }
 

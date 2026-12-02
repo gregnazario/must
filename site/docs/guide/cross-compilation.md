@@ -64,7 +64,7 @@ package = "cli"
 
 ### Zig
 
-- Passes `-Dtarget=<target>` to `zig build`, rewritten in Zig's syntax: `x86_64-pc-windows-msvc` becomes `x86_64-windows-msvc` and `x86_64-apple-darwin` becomes `x86_64-macos`
+- Passes `-Dtarget=<target>` to `zig build`, rewritten in Zig's syntax: `x86_64-pc-windows-msvc` becomes `x86_64-windows-msvc`, `x86_64-apple-darwin` becomes `x86_64-macos`, `aarch64-apple-ios-sim` becomes `aarch64-ios-simulator`, and an `unknown` or `none` system means freestanding: `wasm32-unknown-unknown` becomes `wasm32-freestanding` and `riscv32-unknown-none-elf` becomes `riscv32-freestanding-none`
 
 ### C/C++
 
