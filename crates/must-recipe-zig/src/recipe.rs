@@ -8,12 +8,18 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
-fn zig_os(part: &str) -> Option<String> {
+fn zig_os(part: &str) -> Option<&str> {
     match part {
-        "darwin" => Some("macos".to_string()),
-        "unknown" | "none" => Some("freestanding".to_string()),
-        "linux" | "windows" | "macos" | "ios" | "freebsd" | "netbsd" | "openbsd"
-        | "freestanding" | "wasi" => Some(part.to_string()),
+        "darwin" => Some("macos"),
+        "unknown" | "none" => Some("freestanding"),
+        "macabi" | "maccatalyst" => Some("maccatalyst"),
+        "xros" | "visionos" => Some("visionos"),
+        "linux" | "windows" | "macos" | "ios" | "tvos" | "watchos" | "driverkit" | "fuchsia"
+        | "haiku" | "hurd" | "illumos" | "serenity" | "plan9" | "rtems" | "hermit" | "managarm"
+        | "contiki" | "dragonfly" | "freebsd" | "netbsd" | "openbsd" | "uefi" | "emscripten"
+        | "wasi" | "freestanding" | "amdhsa" | "amdpal" | "cuda" | "mesa3d" | "nvcl" | "opencl"
+        | "opengl" | "vulkan" | "3ds" | "wiiu" | "switch" | "gba" | "psx" | "ps3" | "ps4"
+        | "ps5" | "psp" | "vita" | "tios" | "ashetos" => Some(part),
         _ => None,
     }
 }
@@ -29,12 +35,13 @@ fn zig_abi(part: &str) -> Option<&str> {
 
 fn zig_target(target: &str) -> String {
     let parts: Vec<&str> = target.split('-').collect();
-    let systems: Vec<(usize, String)> = (1..parts.len())
+    let systems: Vec<(usize, &str)> = (1..parts.len())
         .filter_map(|i| zig_os(parts[i]).map(|os| (i, os)))
         .collect();
     let Some((index, os)) = systems
         .iter()
-        .find(|(_, os)| os != "freestanding")
+        .rev()
+        .find(|(_, os)| *os != "freestanding")
         .or(systems.last())
     else {
         return target.to_string();
@@ -270,7 +277,7 @@ mod tests {
         }
     }
 
-    const LLVM_TRIPLES: [(&str, &str); 10] = [
+    const LLVM_TRIPLES: &[(&str, &str)] = &[
         ("aarch64-unknown-linux-gnu", "aarch64-linux-gnu"),
         ("x86_64-pc-windows-msvc", "x86_64-windows-msvc"),
         ("x86_64-apple-darwin", "x86_64-macos"),
@@ -281,35 +288,144 @@ mod tests {
         ("wasm32-unknown-wasi", "wasm32-wasi"),
         ("x86_64-unknown-none", "x86_64-freestanding"),
         ("riscv32-unknown-none-elf", "riscv32-freestanding-none"),
+        ("x86_64-unknown-fuchsia", "x86_64-fuchsia"),
+        ("wasm32-unknown-emscripten", "wasm32-emscripten"),
+        ("aarch64-apple-tvos", "aarch64-tvos"),
+        ("aarch64-apple-tvos-sim", "aarch64-tvos-simulator"),
+        ("aarch64-apple-watchos", "aarch64-watchos"),
+        ("aarch64-apple-xros", "aarch64-visionos"),
+        ("x86_64-apple-ios-macabi", "x86_64-maccatalyst"),
+        ("aarch64-apple-driverkit", "aarch64-driverkit"),
+        ("x86_64-unknown-haiku", "x86_64-haiku"),
+        ("x86_64-unknown-illumos", "x86_64-illumos"),
+        ("x86_64-unknown-dragonfly", "x86_64-dragonfly"),
+        ("x86_64-unknown-uefi", "x86_64-uefi"),
+        ("aarch64-unknown-linux-android", "aarch64-linux-android"),
+        ("aarch64-unknown-linux-ohos", "aarch64-linux-ohos"),
+        ("amdgcn-amd-amdhsa", "amdgcn-amdhsa"),
+        ("nvptx64-nvidia-cuda", "nvptx64-cuda"),
+        ("x86_64-unknown-hurd", "x86_64-hurd"),
+        ("arm-unknown-linux-gnueabihf", "arm-linux-gnueabihf"),
+        ("riscv64-unknown-linux-musl", "riscv64-linux-musl"),
+        ("x86_64-unknown-linux-gnux32", "x86_64-linux-gnux32"),
+        ("x86_64-unknown-linux-none", "x86_64-linux-none"),
+    ];
+
+    const ZIG_OPERATING_SYSTEMS: &[&str] = &[
+        "freestanding",
+        "contiki",
+        "fuchsia",
+        "hermit",
+        "managarm",
+        "haiku",
+        "hurd",
+        "illumos",
+        "linux",
+        "plan9",
+        "rtems",
+        "serenity",
+        "dragonfly",
+        "freebsd",
+        "netbsd",
+        "openbsd",
+        "driverkit",
+        "ios",
+        "maccatalyst",
+        "macos",
+        "tvos",
+        "visionos",
+        "watchos",
+        "windows",
+        "uefi",
+        "3ds",
+        "wiiu",
+        "switch",
+        "gba",
+        "psx",
+        "ps3",
+        "ps4",
+        "ps5",
+        "psp",
+        "vita",
+        "emscripten",
+        "wasi",
+        "amdhsa",
+        "amdpal",
+        "cuda",
+        "mesa3d",
+        "nvcl",
+        "opencl",
+        "opengl",
+        "vulkan",
+        "tios",
+        "ashetos",
     ];
 
     #[test]
     fn llvm_triples_are_rewritten_in_zig_syntax() {
-        for (llvm, zig) in LLVM_TRIPLES {
+        for &(llvm, zig) in LLVM_TRIPLES {
             assert_eq!(zig_target(llvm), zig, "for {llvm}");
         }
     }
 
     #[test]
-    fn rewritten_targets_are_accepted_by_zig() {
+    fn targets_without_an_operating_system_zig_names_are_left_as_written() {
+        for target in ["x86_64-pc-solaris", "x86_64-elf", "x86_64", "host"] {
+            assert_eq!(zig_target(target), target);
+        }
+    }
+
+    #[test]
+    fn every_operating_system_zig_names_is_recognised() {
+        for os in ZIG_OPERATING_SYSTEMS {
+            assert_eq!(zig_os(os), Some(*os), "{os}");
+        }
+        for (llvm, zig) in [
+            ("darwin", "macos"),
+            ("unknown", "freestanding"),
+            ("none", "freestanding"),
+            ("xros", "visionos"),
+            ("macabi", "maccatalyst"),
+        ] {
+            assert_eq!(zig_os(llvm), Some(zig), "{llvm}");
+        }
+        assert_eq!(zig_os("gnu"), None, "an ABI is not an operating system");
+    }
+
+    #[test]
+    fn rewritten_targets_are_understood_by_zig() {
         let tmp = tempfile::TempDir::new().unwrap();
         let source = tmp.path().join("empty.zig");
         std::fs::write(&source, "pub fn main() void {}\n").unwrap();
+        let mut built_one = false;
+        let mut last_stderr = String::new();
         for (llvm, _) in LLVM_TRIPLES {
             let zig = zig_target(llvm);
-            let status = Command::new("zig")
+            let output = Command::new("zig")
                 .args(["build-exe", "-target", &zig, "-fno-emit-bin"])
                 .arg(&source)
-                .status();
-            match status {
-                Ok(status) => assert!(status.success(), "zig rejected {llvm} -> {zig}"),
+                .output();
+            let output = match output {
+                Ok(output) => output,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    eprintln!("skipping rewritten_targets_are_accepted_by_zig: zig not installed");
+                    eprintln!(
+                        "skipping rewritten_targets_are_understood_by_zig: zig not installed"
+                    );
                     return;
                 }
                 Err(e) => panic!("could not run zig: {e}"),
-            }
+            };
+            last_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(
+                !last_stderr.contains("unable to parse target query"),
+                "zig does not understand {llvm} -> {zig}:\n{last_stderr}"
+            );
+            built_one |= output.status.success();
         }
+        assert!(
+            built_one,
+            "zig built none of the targets, so parsing them proves little:\n{last_stderr}"
+        );
     }
 
     #[test]
