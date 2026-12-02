@@ -28,6 +28,19 @@ fn workdir_suffix(workdir: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
+fn binary_name(package: &str, ctx: &BuildContext) -> String {
+    let windows = if ctx.target == "host" {
+        cfg!(windows)
+    } else {
+        ctx.target.split('-').nth(2) == Some("windows")
+    };
+    if windows {
+        format!("{package}.exe")
+    } else {
+        package.to_string()
+    }
+}
+
 fn target_args(ctx: &BuildContext) -> Vec<String> {
     if ctx.target == "host" {
         Vec::new()
@@ -293,7 +306,9 @@ impl Recipe for RustBinRecipe {
         if ctx.target != "host" {
             output.push(&ctx.target);
         }
-        Ok(vec![output.join(profile).join(&self.package)])
+        Ok(vec![
+            output.join(profile).join(binary_name(&self.package, ctx)),
+        ])
     }
     fn cache_strategy(&self) -> CacheStrategy {
         CacheStrategy::Never
@@ -720,6 +735,18 @@ mod tests {
                 "/tmp/target/aarch64-unknown-linux-gnu/debug/app"
             )]
         );
+    }
+
+    #[test]
+    fn windows_binaries_are_reported_with_their_suffix() {
+        let recipe = RustBinRecipe::new("bin", "app");
+        for target in ["x86_64-pc-windows-msvc", "i686-pc-windows-gnu"] {
+            assert_eq!(
+                recipe.outputs(&cross_target_context(target)).unwrap(),
+                vec![PathBuf::from(format!("/tmp/target/{target}/debug/app.exe"))],
+                "for {target}"
+            );
+        }
     }
 
     #[test]
