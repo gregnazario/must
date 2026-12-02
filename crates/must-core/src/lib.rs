@@ -7,6 +7,8 @@ pub mod paths;
 pub mod traits;
 pub mod types;
 
+#[cfg(unix)]
+pub use command::write_executable;
 pub use command::{
     CommandOutput, run_command, run_status, shell_arg, shell_command, shell_display, shell_program,
 };

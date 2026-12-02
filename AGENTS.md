@@ -72,6 +72,7 @@ Each recipe crate implements `Recipe` trait from `must-core`:
 - **Real-execution tests**: use `match` on `Ok`/`ToolNotFound`/`RecipeFailed` to handle missing toolchains gracefully
 - **Cache tests**: use `match` pattern (not `.unwrap()`) to avoid flakes
 - Use `ctx_with_path()` helper (passes PATH/HOME through `env_clear`)
+- **Executables in tests**: on Unix (`#[cfg(unix)]`, where `must_core::write_executable()` exists), create them with that helper, never `std::fs::write` + `chmod` — a file this process held open for writing stays unexecutable until every child forked in the meantime has exec'd (`ETXTBSY`)
 - Integration tests in `crates/must-cli/tests/integration_tests.rs`
 
 ### Code Style

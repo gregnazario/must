@@ -415,19 +415,18 @@ mod tests {
 
     #[cfg(unix)]
     fn shim_ctx(tmp: &tempfile::TempDir, record: &std::path::Path) -> BuildContext {
-        use std::os::unix::fs::PermissionsExt;
         let bin = tmp.path().join("shimbin");
         std::fs::create_dir_all(&bin).unwrap();
         let shim = bin.join("nim");
-        std::fs::write(
+        must_core::write_executable(
             &shim,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{r}\"\ncat .mustcwd >> \"{r}\" 2>&1\n",
                 r = record.display()
-            ),
+            )
+            .as_bytes(),
         )
         .unwrap();
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(tmp.path().join(".mustcwd"), "project-root\n").unwrap();
         let mut c = ctx();
         let path = std::env::var("PATH").unwrap_or_default();
