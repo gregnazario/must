@@ -884,6 +884,61 @@ sha_256 = "abc"
 }
 
 #[test]
+fn test_c_lib_builds_when_must_runs_from_a_subdirectory() {
+    if !c_compiler_available() {
+        eprintln!(
+            "skipping test_c_lib_builds_when_must_runs_from_a_subdirectory: no C compiler found"
+        );
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("src/a.c"), "int a(void) { return 1; }\n").unwrap();
+    std::fs::write(root.join("src/b.c"), "int b(void) { return 2; }\n").unwrap();
+    std::fs::write(
+        root.join("Mustfile.toml"),
+        r#"[project]
+name = "ctest"
+
+[recipe.mylib]
+type = "c-lib"
+sources = ["src/a.c", "src/b.c"]
+"#,
+    )
+    .unwrap();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "build",
+            "mylib",
+        ])
+        .current_dir(root.join("sub"))
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "building from a subdirectory should succeed\n{text}"
+    );
+    assert!(
+        root.join("build").join("libmylib.a").exists(),
+        "the library should be created under the project root\n{text}"
+    );
+    assert!(
+        !root.join("sub").join("build").exists(),
+        "nothing should be written relative to the working directory\n{text}"
+    );
+}
+
+#[test]
 fn test_c_cflags_reach_the_command() {
     let dir = tempfile::TempDir::new().unwrap();
     let stdout = dry_run(
@@ -985,23 +1040,18 @@ script = "echo building for target"
     );
 }
 
-#[test]
-fn test_c_bin_recipe_local() {
-    // Skip if no C compiler available on host
-    let cc_available = std::process::Command::new("cc")
-        .arg("--version")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-        || std::process::Command::new("gcc")
+fn c_compiler_available() -> bool {
+    ["cc", "gcc"].iter().any(|compiler| {
+        std::process::Command::new(compiler)
             .arg("--version")
             .status()
             .map(|s| s.success())
-            .unwrap_or(false);
-    if !cc_available {
-        eprintln!("skipping test_c_bin_recipe_local: no C compiler found");
-        return;
-    }
+            .unwrap_or(false)
+    })
+}
+
+#[test]
+fn test_c_bin_recipe_local() {
     // Skip if no C compiler available on host
     if !c_compiler_available() {
         eprintln!("skipping test_c_bin_recipe_local: no C compiler found");
