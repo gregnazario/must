@@ -143,7 +143,7 @@ impl Recipe for RustBinRecipe {
     fn outputs(&self, ctx: &BuildContext) -> Result<Vec<PathBuf>> {
         let profile = if self.release { "release" } else { "debug" };
         Ok(vec![
-            ctx.project_root
+            cargo_dir(self.workdir.as_deref(), ctx)
                 .join("target")
                 .join(profile)
                 .join(&self.package),
@@ -426,6 +426,16 @@ mod tests {
         c.dry_run = true;
         let out = recipe.execute(&c).unwrap();
         assert_eq!(out.stdout, "[dry-run] cargo build -p app (in crates/app)");
+    }
+
+    #[test]
+    fn workdir_moves_the_reported_outputs() {
+        let mut recipe = RustBinRecipe::new("bin", "app");
+        recipe.workdir = Some("crates/app".to_string());
+        assert_eq!(
+            recipe.outputs(&ctx()).unwrap(),
+            vec![PathBuf::from("/tmp/crates/app/target/debug/app")]
+        );
     }
 
     #[test]
