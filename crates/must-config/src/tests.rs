@@ -828,6 +828,63 @@ type = "npm"
 }
 
 #[test]
+fn test_validation_npm_accepts_npm_script() {
+    let cfg = parse(
+        r#"
+[project]
+name = "test"
+
+[recipe.build]
+type = "npm"
+npm_script = "build"
+workdir = "packages/api"
+"#,
+    );
+    assert!(validate(&cfg, Path::new("Mustfile.toml")).is_ok());
+    let recipe = &cfg.recipe["build"];
+    assert_eq!(recipe.npm_script.as_deref(), Some("build"));
+    assert_eq!(recipe.workdir.as_deref(), Some("packages/api"));
+}
+
+#[test]
+fn test_validation_npm_missing_script_names_both_keys() {
+    let cfg = parse(
+        r#"
+[project]
+name = "test"
+
+[recipe.build]
+type = "npm"
+"#,
+    );
+    let msg = validate(&cfg, Path::new("Mustfile.toml"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        msg.contains("'npm_script' or 'script'"),
+        "should name both keys: {msg}"
+    );
+}
+
+#[test]
+fn test_validation_error_names_the_file() {
+    let cfg = parse(
+        r#"
+[project]
+name = "test"
+
+[recipe.build]
+type = "py-bin"
+"#,
+    );
+    let err = validate(&cfg, Path::new("Mustfile.toml")).unwrap_err();
+    match err {
+        must_core::Error::Config { path, .. } => assert_eq!(path, Path::new("Mustfile.toml")),
+        other => panic!("expected a config error, got {other:?}"),
+    }
+}
+
+#[test]
 fn test_validation_py_bin_missing_package() {
     let cfg = parse(
         r#"
@@ -1647,4 +1704,68 @@ script = "   "
             .contains("recipe 'deploy' has no script for this platform"),
         "{err}"
     );
+}
+
+// ── Unknown keys ──────────────────────────────────────────────────────────────
+
+fn load_err(dir: &tempfile::TempDir, toml: &str) -> String {
+    let path = dir.path().join("Mustfile.toml");
+    std::fs::write(&path, toml).unwrap();
+    load_config(&path)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default()
+}
+
+#[test]
+fn unknown_recipe_key_is_rejected_with_a_hint() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let msg = load_err(
+        &dir,
+        r#"[project]
+name = "test"
+
+[recipe.tool]
+type = "precompiled-bin"
+url = "https://example.com/tool.tar.gz"
+sha_256 = "abc"
+"#,
+    );
+    assert!(msg.contains("Mustfile.toml"), "{msg}");
+    assert!(msg.contains("unknown field `sha_256`"), "{msg}");
+    assert!(msg.contains("did you mean `sha256`?"), "{msg}");
+}
+
+#[test]
+fn unknown_keys_are_rejected_in_every_table() {
+    let dir = tempfile::TempDir::new().unwrap();
+    for (toml, field) in [
+        ("[project]\nname = \"t\"\nlicence = \"MIT\"\n", "licence"),
+        ("[project]\nname = \"t\"\n\n[release.clean]\n", "release"),
+        (
+            "[project]\nname = \"t\"\n\n[recipe.build]\ntype = \"shell\"\nscript = \"true\"\n\n\
+             [recipe.build.cross.aarch64-unknown-linux-gnu]\nlinker = \"gcc\"\ntoolchain = \"x\"\n",
+            "toolchain",
+        ),
+    ] {
+        let msg = load_err(&dir, toml);
+        assert!(
+            msg.contains(&format!("unknown field `{field}`")),
+            "should reject `{field}`: {msg}"
+        );
+    }
+}
+
+#[test]
+fn unknown_key_in_include_is_rejected() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("libs.toml"),
+        "[recipe.build]\ntype = \"shell\"\nscript = \"true\"\ncach = \"hash\"\n",
+    )
+    .unwrap();
+    let msg = load_err(&dir, "[project]\nname = \"t\"\ninclude = [\"libs.toml\"]\n");
+    assert!(msg.contains("libs.toml"), "{msg}");
+    assert!(msg.contains("unknown field `cach`"), "{msg}");
+    assert!(msg.contains("did you mean `cache`?"), "{msg}");
 }

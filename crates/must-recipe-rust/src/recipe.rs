@@ -4,14 +4,28 @@ use must_core::{
     BuildContext, CacheKey, CacheStrategy, Error, Recipe, RecipeOutput, Result, run_command,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
 // ── Shared helpers ─────────────────────────────────────────────────────────────
 
+fn cargo_dir(workdir: Option<&str>, ctx: &BuildContext) -> PathBuf {
+    match workdir {
+        Some(dir) => ctx.project_root.join(dir),
+        None => ctx.project_root.clone(),
+    }
+}
+
+fn workdir_suffix(workdir: Option<&str>) -> String {
+    workdir
+        .map(|dir| format!(" (in {dir})"))
+        .unwrap_or_default()
+}
+
 fn run_cargo(
     args: &[&str],
+    dir: &Path,
     ctx: &BuildContext,
     extra_env: &HashMap<String, String>,
 ) -> Result<RecipeOutput> {
@@ -21,7 +35,7 @@ fn run_cargo(
     for arg in args {
         cmd.arg(arg);
     }
-    cmd.current_dir(&ctx.project_root);
+    cmd.current_dir(dir);
     cmd.env_clear();
     for (k, v) in &ctx.env {
         cmd.env(k, v);
@@ -87,6 +101,7 @@ pub struct RustBinRecipe {
     pub features: Vec<String>,
     pub release: bool,
     pub env: HashMap<String, String>,
+    pub workdir: Option<String>,
 }
 
 impl RustBinRecipe {
@@ -98,6 +113,7 @@ impl RustBinRecipe {
             features: Vec::new(),
             release: false,
             env: HashMap::new(),
+            workdir: None,
         }
     }
 
@@ -106,6 +122,10 @@ impl RustBinRecipe {
         m.insert("package".to_string(), self.package.clone());
         m.insert("features".to_string(), self.features.join(","));
         m.insert("release".to_string(), self.release.to_string());
+        m.insert(
+            "workdir".to_string(),
+            self.workdir.clone().unwrap_or_default(),
+        );
         m
     }
 }
@@ -123,7 +143,7 @@ impl Recipe for RustBinRecipe {
     fn outputs(&self, ctx: &BuildContext) -> Result<Vec<PathBuf>> {
         let profile = if self.release { "release" } else { "debug" };
         Ok(vec![
-            ctx.project_root
+            cargo_dir(self.workdir.as_deref(), ctx)
                 .join("target")
                 .join(profile)
                 .join(&self.package),
@@ -149,7 +169,11 @@ impl Recipe for RustBinRecipe {
                 recipe_name: self.name.clone(),
                 from_cache: false,
                 outputs: Vec::new(),
-                stdout: format!("[dry-run] cargo build -p {}", self.package),
+                stdout: format!(
+                    "[dry-run] cargo build -p {}{}",
+                    self.package,
+                    workdir_suffix(self.workdir.as_deref())
+                ),
                 stderr: String::new(),
                 duration_ms: 0,
             });
@@ -165,7 +189,8 @@ impl Recipe for RustBinRecipe {
             args.push("--release");
         }
 
-        let mut result = run_cargo(&args, ctx, &self.env)?;
+        let dir = cargo_dir(self.workdir.as_deref(), ctx);
+        let mut result = run_cargo(&args, &dir, ctx, &self.env)?;
         result.recipe_name = self.name.clone();
         result.outputs = self.outputs(ctx)?;
         Ok(result)
@@ -181,6 +206,7 @@ pub struct RustLibRecipe {
     pub features: Vec<String>,
     pub release: bool,
     pub env: HashMap<String, String>,
+    pub workdir: Option<String>,
 }
 
 impl RustLibRecipe {
@@ -192,6 +218,7 @@ impl RustLibRecipe {
             features: Vec::new(),
             release: false,
             env: HashMap::new(),
+            workdir: None,
         }
     }
 }
@@ -217,6 +244,10 @@ impl Recipe for RustLibRecipe {
         let mut flags = BTreeMap::new();
         flags.insert("package".to_string(), self.package.clone());
         flags.insert("features".to_string(), self.features.join(","));
+        flags.insert(
+            "workdir".to_string(),
+            self.workdir.clone().unwrap_or_default(),
+        );
         Ok(make_cache_key(
             &self.name, "rust-lib", ctx, &self.env, &flags,
         ))
@@ -228,7 +259,11 @@ impl Recipe for RustLibRecipe {
                 recipe_name: self.name.clone(),
                 from_cache: false,
                 outputs: vec![],
-                stdout: format!("[dry-run] cargo build --lib -p {}", self.package),
+                stdout: format!(
+                    "[dry-run] cargo build --lib -p {}{}",
+                    self.package,
+                    workdir_suffix(self.workdir.as_deref())
+                ),
                 stderr: String::new(),
                 duration_ms: 0,
             });
@@ -242,7 +277,8 @@ impl Recipe for RustLibRecipe {
         if self.release {
             args.push("--release");
         }
-        let mut result = run_cargo(&args, ctx, &self.env)?;
+        let dir = cargo_dir(self.workdir.as_deref(), ctx);
+        let mut result = run_cargo(&args, &dir, ctx, &self.env)?;
         result.recipe_name = self.name.clone();
         Ok(result)
     }
@@ -256,6 +292,7 @@ pub struct RustTestRecipe {
     pub package: String,
     pub test_filter: Option<String>,
     pub env: HashMap<String, String>,
+    pub workdir: Option<String>,
 }
 
 impl RustTestRecipe {
@@ -266,6 +303,7 @@ impl RustTestRecipe {
             package: package.into(),
             test_filter: None,
             env: HashMap::new(),
+            workdir: None,
         }
     }
 }
@@ -293,6 +331,10 @@ impl Recipe for RustTestRecipe {
         if let Some(f) = &self.test_filter {
             flags.insert("filter".to_string(), f.clone());
         }
+        flags.insert(
+            "workdir".to_string(),
+            self.workdir.clone().unwrap_or_default(),
+        );
         Ok(make_cache_key(
             &self.name,
             "rust-test",
@@ -309,7 +351,11 @@ impl Recipe for RustTestRecipe {
                 recipe_name: self.name.clone(),
                 from_cache: false,
                 outputs: vec![],
-                stdout: format!("[dry-run] cargo test -p {}", self.package),
+                stdout: format!(
+                    "[dry-run] cargo test -p {}{}",
+                    self.package,
+                    workdir_suffix(self.workdir.as_deref())
+                ),
                 stderr: String::new(),
                 duration_ms: 0,
             });
@@ -318,7 +364,8 @@ impl Recipe for RustTestRecipe {
         if let Some(filter) = &self.test_filter {
             args.push(filter);
         }
-        let mut result = run_cargo(&args, ctx, &self.env)?;
+        let dir = cargo_dir(self.workdir.as_deref(), ctx);
+        let mut result = run_cargo(&args, &dir, ctx, &self.env)?;
         result.recipe_name = self.name.clone();
         Ok(result)
     }
@@ -364,6 +411,30 @@ mod tests {
             r1.cache_key(&c).unwrap().hash,
             r2.cache_key(&c).unwrap().hash,
             "recipe-scoped env must be part of the cache key"
+        );
+    }
+
+    #[test]
+    fn workdir_shows_in_the_dry_run_and_changes_the_cache_key() {
+        let mut recipe = RustBinRecipe::new("bin", "app");
+        let without = recipe.cache_key(&ctx()).unwrap();
+        recipe.workdir = Some("crates/app".to_string());
+        let with = recipe.cache_key(&ctx()).unwrap();
+        assert_ne!(without.hash, with.hash);
+
+        let mut c = ctx();
+        c.dry_run = true;
+        let out = recipe.execute(&c).unwrap();
+        assert_eq!(out.stdout, "[dry-run] cargo build -p app (in crates/app)");
+    }
+
+    #[test]
+    fn workdir_moves_the_reported_outputs() {
+        let mut recipe = RustBinRecipe::new("bin", "app");
+        recipe.workdir = Some("crates/app".to_string());
+        assert_eq!(
+            recipe.outputs(&ctx()).unwrap(),
+            vec![PathBuf::from("/tmp/crates/app/target/debug/app")]
         );
     }
 

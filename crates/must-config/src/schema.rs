@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 /// Top-level Mustfile.toml configuration.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub project: Project,
     #[serde(default)]
@@ -14,6 +15,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Project {
     pub name: String,
     #[serde(default)]
@@ -40,6 +42,7 @@ pub enum EnvValue {
 
 /// A recipe definition parsed from Mustfile.toml.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Recipe {
     #[serde(rename = "type")]
     pub recipe_type: RecipeType,
@@ -71,6 +74,8 @@ pub struct Recipe {
     // go-bin / go-test fields
     #[serde(default)]
     pub ldflags: Option<String>,
+    #[serde(default)]
+    pub build_tags: Vec<String>,
     // c-bin / c-lib fields
     #[serde(default)]
     pub sources: Vec<String>,
@@ -78,6 +83,10 @@ pub struct Recipe {
     pub includes: Vec<String>,
     #[serde(default)]
     pub link_libs: Vec<String>,
+    #[serde(default)]
+    pub cflags: Vec<String>,
+    #[serde(default)]
+    pub static_lib: Option<bool>,
     // docker-build / docker-push fields
     #[serde(default)]
     pub image: Option<String>,
@@ -85,6 +94,8 @@ pub struct Recipe {
     pub dockerfile: Option<String>,
     #[serde(default)]
     pub build_args: Vec<String>,
+    #[serde(default)]
+    pub context: Option<String>,
     // plugin fields
     #[serde(default)]
     pub plugin: Option<String>,
@@ -95,6 +106,10 @@ pub struct Recipe {
     pub sha256: Option<String>,
     #[serde(default, alias = "output")]
     pub output_path: Option<String>,
+    #[serde(default)]
+    pub npm_script: Option<String>,
+    #[serde(default)]
+    pub workdir: Option<String>,
 }
 
 impl Recipe {
@@ -209,14 +224,20 @@ pub enum CacheMode {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CrossConfig {
     #[serde(default)]
     pub linker: Option<String>,
     #[serde(default)]
     pub cross: Option<CrossBackend>,
+    #[serde(default)]
+    pub ar: Option<String>,
+    #[serde(default)]
+    pub sysroot: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct IncludeFragment {
     #[serde(default)]
     pub env: EnvMap,
@@ -253,6 +274,12 @@ mod tests {
             package: None,
             features: vec![],
             ldflags: None,
+            build_tags: Vec::new(),
+            cflags: Vec::new(),
+            static_lib: None,
+            context: None,
+            npm_script: None,
+            workdir: None,
             sources: vec![],
             includes: vec![],
             link_libs: vec![],

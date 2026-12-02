@@ -197,6 +197,46 @@ pub fn write_executable(path: &Path, contents: &[u8]) -> Result<()> {
     std::fs::set_permissions(path, permissions).map_err(Error::Io)
 }
 
+/// Join an argument list for display the way it would be typed in a POSIX
+/// shell: an argument is double-quoted unless every character of it is one
+/// the shell passes through unchanged, and backslashes are kept as they are.
+pub fn display_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| quote_for_display(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn quote_for_display(arg: &str) -> String {
+    if !arg.is_empty() && arg.chars().all(is_plain) {
+        return arg.to_string();
+    }
+    let mut quoted = String::from("\"");
+    let mut rest = arg.chars().peekable();
+    while let Some(ch) = rest.next() {
+        match ch {
+            '"' | '$' | '`' => {
+                quoted.push('\\');
+                quoted.push(ch);
+            }
+            '\\' if rest
+                .peek()
+                .is_none_or(|next| matches!(next, '"' | '\\' | '$' | '`' | '\n')) =>
+            {
+                quoted.push_str("\\\\")
+            }
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn is_plain(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(c, '_' | '%' | '+' | ',' | '-' | '.' | '/' | ':' | '=' | '@')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +353,77 @@ mod tests {
             drop(stop_tx);
             thread.join().unwrap();
         }
+    }
+
+    #[test]
+    fn display_args_quotes_only_arguments_with_spaces() {
+        let args = ["build", "-ldflags", "-s -w", ".", ""].map(String::from);
+        assert_eq!(display_args(&args), "build -ldflags \"-s -w\" . \"\"");
+    }
+
+    #[test]
+    fn display_args_keeps_backslashes_and_escapes_shell_specials() {
+        let args = [
+            r"C:\Program Files\x",
+            "a\"b",
+            "a\\\"b",
+            r"C:\dir\",
+            "$HOME",
+            "it's",
+            "-DMSG='hello'",
+            "*.rs",
+            "a;b",
+            "plain_-.%+,:=/@",
+        ]
+        .map(String::from);
+        assert_eq!(
+            display_args(&args),
+            r#""C:\Program Files\x" "a\"b" "a\\\"b" "C:\dir\\" "\$HOME" "it's" "-DMSG='hello'" "*.rs" "a;b" plain_-.%+,:=/@"#
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn displayed_arguments_come_back_unchanged_from_the_shell() {
+        let args = [
+            "plain",
+            "",
+            "with space",
+            "it's",
+            "-DMSG='hello'",
+            "*.rs",
+            "a;b",
+            "a|b",
+            "a&b",
+            "a>b",
+            "a(b)",
+            "~home",
+            "#comment",
+            "a{b,c}",
+            "$HOME",
+            "`id`",
+            "a\"b",
+            r"C:\Program Files\x",
+            r"C:\dir\",
+            "backslash\\\nbefore a newline",
+            "tab\there",
+            "héllo",
+        ]
+        .map(String::from);
+        let script = format!(
+            "for a in {}; do printf '%s\\n##END##\\n' \"$a\"; done",
+            display_args(&args)
+        );
+        let mut cmd = shell_command(&script);
+        let out =
+            run_command(&mut cmd, "sh", "A shell is required").expect("sh should be available");
+        assert!(out.status.success(), "{}", out.stderr);
+        let mut expected = String::new();
+        for arg in &args {
+            expected.push_str(arg);
+            expected.push_str("\n##END##\n");
+        }
+        assert_eq!(out.stdout, expected);
     }
 
     #[test]

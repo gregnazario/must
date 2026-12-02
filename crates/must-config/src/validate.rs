@@ -1,7 +1,7 @@
 use crate::schema::{Config, RecipeType};
 use must_core::Error;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub fn validate(config: &Config, path: &Path) -> must_core::Result<()> {
     let recipe_names: HashSet<&str> = config.recipe.keys().map(|s| s.as_str()).collect();
@@ -17,9 +17,8 @@ pub fn validate(config: &Config, path: &Path) -> must_core::Result<()> {
         }
 
         let missing = match &recipe.recipe_type {
-            RecipeType::Shell | RecipeType::Npm | RecipeType::Bridge => {
-                require_any_script(recipe, name)
-            }
+            RecipeType::Shell | RecipeType::Bridge => require_any_script(recipe, name),
+            RecipeType::Npm => require_npm_script(recipe, name),
             RecipeType::RustBin | RecipeType::RustLib | RecipeType::RustTest => {
                 require_field("package", recipe.package.as_ref(), name)
             }
@@ -72,53 +71,51 @@ pub fn validate(config: &Config, path: &Path) -> must_core::Result<()> {
             RecipeType::PrecompiledBin => require_field("url", recipe.url.as_ref(), name),
         };
 
-        if let Some(err) = missing {
-            return Err(err);
+        if let Some(message) = missing {
+            return Err(Error::Config {
+                path: path.to_owned(),
+                message,
+            });
         }
     }
 
     Ok(())
 }
 
-fn require_any_script(recipe: &crate::schema::Recipe, recipe_name: &str) -> Option<Error> {
+fn require_any_script(recipe: &crate::schema::Recipe, recipe_name: &str) -> Option<String> {
     let has_script = recipe.script.as_ref().is_some_and(|s| !s.is_empty())
         || recipe.script_win.as_ref().is_some_and(|s| !s.is_empty())
         || !recipe.scripts.is_empty();
     if !has_script {
-        return Some(Error::Config {
-            path: PathBuf::new(),
-            message: format!("recipe '{recipe_name}' is missing required field 'script'"),
-        });
+        return Some(format!(
+            "recipe '{recipe_name}' is missing required field 'script'"
+        ));
     }
-    if recipe.resolved_script().is_none_or(|s| s.trim().is_empty()) {
-        return Some(Error::Config {
-            path: PathBuf::new(),
-            message: format!(
+    recipe
+        .resolved_script()
+        .is_none_or(|s| s.trim().is_empty())
+        .then(|| {
+            format!(
                 "recipe '{recipe_name}' has no script for this platform; add `script` or a matching `scripts` entry"
-            ),
-        });
-    }
-    None
+            )
+        })
 }
 
-fn require_field(field: &str, value: Option<&String>, recipe_name: &str) -> Option<Error> {
-    if value.is_none() || value.is_none_or(|v| v.is_empty()) {
-        Some(Error::Config {
-            path: PathBuf::new(),
-            message: format!("recipe '{recipe_name}' is missing required field '{field}'"),
-        })
-    } else {
-        None
+fn require_npm_script(recipe: &crate::schema::Recipe, recipe_name: &str) -> Option<String> {
+    if recipe.npm_script.as_ref().is_some_and(|s| !s.is_empty()) {
+        return None;
     }
+    require_any_script(recipe, recipe_name)
+        .map(|message| message.replacen("'script'", "'npm_script' or 'script'", 1))
 }
 
-fn require_non_empty_vec(field: &str, vec: &[String], recipe_name: &str) -> Option<Error> {
-    if vec.is_empty() {
-        Some(Error::Config {
-            path: PathBuf::new(),
-            message: format!("recipe '{recipe_name}' is missing required field '{field}'"),
-        })
-    } else {
-        None
-    }
+fn require_field(field: &str, value: Option<&String>, recipe_name: &str) -> Option<String> {
+    value
+        .is_none_or(|v| v.is_empty())
+        .then(|| format!("recipe '{recipe_name}' is missing required field '{field}'"))
+}
+
+fn require_non_empty_vec(field: &str, vec: &[String], recipe_name: &str) -> Option<String> {
+    vec.is_empty()
+        .then(|| format!("recipe '{recipe_name}' is missing required field '{field}'"))
 }

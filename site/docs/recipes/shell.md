@@ -135,7 +135,7 @@ inputs  = ["src/**/*.c"]
 outputs = ["build/libcore.a"]
 script  = "make -C src all"
 
-[release.clean]
+[recipe.clean]
 type   = "shell"
 phony  = true
 script = "rm -rf build/ dist/"

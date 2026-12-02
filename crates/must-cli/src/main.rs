@@ -1364,6 +1364,7 @@ fn wire_recipes(
                 r.deps = recipe_cfg.deps.clone();
                 r.features = recipe_cfg.features.clone();
                 r.release = profile == "release";
+                r.workdir = recipe_cfg.workdir.as_deref().map(expand);
                 r.env = env;
                 recipe_map.insert(name.clone(), Arc::new(r));
             }
@@ -1375,6 +1376,7 @@ fn wire_recipes(
                 r.deps = recipe_cfg.deps.clone();
                 r.features = recipe_cfg.features.clone();
                 r.release = profile == "release";
+                r.workdir = recipe_cfg.workdir.as_deref().map(expand);
                 r.env = env;
                 recipe_map.insert(name.clone(), Arc::new(r));
             }
@@ -1384,6 +1386,7 @@ fn wire_recipes(
                     recipe_cfg.package.clone().unwrap_or_else(|| name.clone()),
                 );
                 r.deps = recipe_cfg.deps.clone();
+                r.workdir = recipe_cfg.workdir.as_deref().map(expand);
                 r.env = env;
                 recipe_map.insert(name.clone(), Arc::new(r));
             }
@@ -1396,7 +1399,7 @@ fn wire_recipes(
                         .unwrap_or_else(|| ".".to_string()),
                     deps: recipe_cfg.deps.clone(),
                     ldflags: recipe_cfg.ldflags.as_deref().map(expand),
-                    build_tags: Vec::new(),
+                    build_tags: recipe_cfg.build_tags.clone(),
                     env,
                 };
                 recipe_map.insert(name.clone(), Arc::new(r));
@@ -1420,7 +1423,7 @@ fn wire_recipes(
                     sources: recipe_cfg.sources.clone(),
                     includes: recipe_cfg.includes.clone(),
                     link_libs: recipe_cfg.link_libs.clone(),
-                    cflags: Vec::new(),
+                    cflags: recipe_cfg.cflags.clone(),
                     env,
                     cross: recipe_cfg.cross.clone(),
                 };
@@ -1433,10 +1436,10 @@ fn wire_recipes(
                     sources: recipe_cfg.sources.clone(),
                     includes: recipe_cfg.includes.clone(),
                     link_libs: recipe_cfg.link_libs.clone(),
-                    cflags: Vec::new(),
+                    cflags: recipe_cfg.cflags.clone(),
                     env,
                     cross: recipe_cfg.cross.clone(),
-                    static_lib: true, // default to static; could be from config in future
+                    static_lib: recipe_cfg.static_lib.unwrap_or(true),
                 };
                 recipe_map.insert(name.clone(), Arc::new(r));
             }
@@ -1477,19 +1480,20 @@ fn wire_recipes(
                 recipe_map.insert(name.clone(), Arc::new(r));
             }
             RecipeType::Npm => {
-                let mut r = NpmRecipe::new(
-                    name.clone(),
-                    expand(
-                        &recipe_cfg
-                            .resolved_script()
-                            .cloned()
-                            .unwrap_or_else(|| name.clone()),
-                    ),
-                );
+                let script = recipe_cfg
+                    .npm_script
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| recipe_cfg.resolved_script().map(String::as_str))
+                    .unwrap_or(name.as_str());
+                let mut r = NpmRecipe::new(name.clone(), expand(script));
                 r.deps = recipe_cfg.deps.clone();
                 r.workdir = recipe_cfg
-                    .package
-                    .clone()
+                    .workdir
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or(recipe_cfg.package.as_deref())
+                    .map(expand)
                     .unwrap_or_else(|| ".".to_string());
                 r.env = env;
                 recipe_map.insert(name.clone(), Arc::new(r));
@@ -1562,8 +1566,11 @@ fn wire_recipes(
                 r.deps = recipe_cfg.deps.clone();
                 r.dockerfile = recipe_cfg.dockerfile.as_deref().map(expand);
                 r.context = recipe_cfg
-                    .package
-                    .clone()
+                    .context
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or(recipe_cfg.package.as_deref())
+                    .map(expand)
                     .unwrap_or_else(|| ".".to_string());
                 r.build_args = recipe_cfg.build_args.iter().map(|a| expand(a)).collect();
                 r.env = env;
@@ -2006,6 +2013,17 @@ async fn execute_recipes(
 
         if !dry_run {
             save_build_manifest(&project_root, &report, target, profile);
+        } else {
+            for result in &report.results {
+                if !result.success {
+                    continue;
+                }
+                for line in result.stdout.lines().map(str::trim) {
+                    if !line.is_empty() {
+                        println!("  {}: {line}", result.recipe_name);
+                    }
+                }
+            }
         }
 
         // Print summary
@@ -3248,6 +3266,12 @@ mod tests {
             package: None,
             features: vec![],
             ldflags: None,
+            build_tags: Vec::new(),
+            cflags: Vec::new(),
+            static_lib: None,
+            context: None,
+            npm_script: None,
+            workdir: None,
             sources: vec![],
             includes: vec![],
             link_libs: vec![],

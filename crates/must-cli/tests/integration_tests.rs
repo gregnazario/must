@@ -610,6 +610,386 @@ package = "."
     assert!(status.success(), "go-bin build should succeed");
 }
 
+fn dry_run(root: &std::path::Path, mustfile: &str, recipe: &str) -> String {
+    std::fs::write(root.join("Mustfile.toml"), mustfile).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "--dry-run",
+            recipe,
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "dry run of '{recipe}' should exit 0\n{text}"
+    );
+    text
+}
+
+#[test]
+fn test_go_build_tags_reach_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "gotest"
+
+[recipe.build]
+type = "go-bin"
+package = "."
+build_tags = ["integration", "cgo"]
+"#,
+        "build",
+    );
+    assert!(
+        stdout.contains("[dry-run] go build -tags integration,cgo ."),
+        "build_tags should be passed to go\nstdout: {stdout}"
+    );
+}
+
+#[test]
+fn test_docker_context_reaches_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "dockertest"
+
+[recipe.build]
+type = "docker-build"
+image = "myapp:latest"
+context = "docker"
+"#,
+        "build",
+    );
+    assert!(
+        stdout.contains("build -t myapp:latest docker\n"),
+        "context should be passed to the build\nstdout: {stdout}"
+    );
+}
+
+#[test]
+fn test_npm_recipe_accepts_the_documented_keys() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "web"
+
+[recipe.bundle]
+type = "npm"
+npm_script = "build"
+workdir = "packages/api"
+"#,
+        "bundle",
+    );
+    assert!(
+        stdout.contains("[dry-run] npm run build (in packages/api)"),
+        "npm_script and workdir should reach npm\nstdout: {stdout}"
+    );
+}
+
+#[test]
+fn test_npm_empty_values_behave_like_unset_ones() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "web"
+
+[recipe.bundle]
+type = "npm"
+npm_script = ""
+workdir = ""
+script = "build"
+"#,
+        "bundle",
+    );
+    assert!(
+        stdout.contains("[dry-run] npm run build (in .)"),
+        "empty npm_script and workdir should fall back like unset ones\nstdout: {stdout}"
+    );
+}
+
+#[test]
+fn test_npm_recipe_still_accepts_script() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "web"
+
+[recipe.bundle]
+type = "npm"
+script = "build"
+package = "packages/api"
+"#,
+        "bundle",
+    );
+    assert!(
+        stdout.contains("[dry-run] npm run build (in packages/api)"),
+        "script and package should keep working for npm\nstdout: {stdout}"
+    );
+}
+
+#[test]
+fn test_rust_workdir_runs_cargo_in_that_directory() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("Cargo.toml"),
+        r#"[package]
+name = "hello"
+version = "0.1.0"
+edition = "2021"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("src").join("main.rs"),
+        r#"fn main() { println!("hello from a subdirectory"); }"#,
+    )
+    .unwrap();
+
+    let stdout = dry_run(
+        root,
+        r#"[project]
+name = "workdirtest"
+
+[recipe.build]
+type = "rust-bin"
+package = "hello"
+workdir = "app"
+"#,
+        "build",
+    );
+    assert!(
+        stdout.contains("[dry-run] cargo build -p hello (in app)"),
+        "workdir should be passed to the rust recipe\nstdout: {stdout}"
+    );
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "build",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "building in a workdir should succeed\n{text}"
+    );
+    assert!(
+        app.join("target").join("debug").join("hello").exists(),
+        "cargo should have run inside the workdir\n{text}"
+    );
+}
+
+#[test]
+fn test_c_cross_config_reaches_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("Mustfile.toml"),
+        r#"[project]
+name = "ctest"
+
+[recipe.mylib]
+type = "c-lib"
+sources = ["src/lib.c"]
+
+[recipe.mylib.cross.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
+ar = "aarch64-linux-gnu-ar"
+sysroot = "/sysroots/aarch64"
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "--dry-run",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+            "mylib",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "cross dry run should exit 0\n{text}"
+    );
+    assert!(
+        text.contains(
+            "[dry-run] aarch64-linux-gnu-gcc -fPIC -c src/lib.c --sysroot=/sysroots/aarch64 -o "
+        ) && text.contains("[dry-run] aarch64-linux-gnu-ar rcs "),
+        "the cross table should reach the compiler and archiver\n{text}"
+    );
+}
+
+#[test]
+fn test_misspelt_config_key_is_rejected() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Mustfile.toml"),
+        r#"[project]
+name = "tooltest"
+
+[recipe.tool]
+type = "precompiled-bin"
+url = "https://example.com/tool.tar.gz"
+sha_256 = "abc"
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &dir.path().join("Mustfile.toml").to_string_lossy(),
+            "build",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a misspelt key must not be ignored\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("unknown field `sha_256`") && stderr.contains("did you mean `sha256`?"),
+        "the error should name the key and the likely intent\nstderr: {stderr}"
+    );
+}
+
+#[test]
+fn test_c_lib_builds_when_must_runs_from_a_subdirectory() {
+    if !c_compiler_available() {
+        eprintln!(
+            "skipping test_c_lib_builds_when_must_runs_from_a_subdirectory: no C compiler found"
+        );
+        return;
+    }
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("src/a.c"), "int a(void) { return 1; }\n").unwrap();
+    std::fs::write(root.join("src/b.c"), "int b(void) { return 2; }\n").unwrap();
+    std::fs::write(
+        root.join("Mustfile.toml"),
+        r#"[project]
+name = "ctest"
+
+[recipe.mylib]
+type = "c-lib"
+sources = ["src/a.c", "src/b.c"]
+"#,
+    )
+    .unwrap();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "build",
+            "mylib",
+        ])
+        .current_dir(root.join("sub"))
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "building from a subdirectory should succeed\n{text}"
+    );
+    assert!(
+        root.join("build").join("libmylib.a").exists(),
+        "the library should be created under the project root\n{text}"
+    );
+    assert!(
+        !root.join("sub").join("build").exists(),
+        "nothing should be written relative to the working directory\n{text}"
+    );
+}
+
+#[test]
+fn test_c_cflags_reach_the_command() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let stdout = dry_run(
+        dir.path(),
+        r#"[project]
+name = "ctest"
+
+[recipe.app]
+type = "c-bin"
+sources = ["src/main.c"]
+cflags = ["-O2", "-Wall"]
+"#,
+        "app",
+    );
+    assert!(
+        stdout.contains("-O2 -Wall -o "),
+        "cflags should be passed to the compiler\nstdout: {stdout}"
+    );
+}
+
+#[test]
+fn test_c_lib_static_lib_selects_the_library_type() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mustfile = r#"[project]
+name = "ctest"
+
+[recipe.mylib]
+type = "c-lib"
+sources = ["src/lib.c"]
+static_lib = {static_lib}
+"#;
+    let shared = dry_run(
+        dir.path(),
+        &mustfile.replace("{static_lib}", "false"),
+        "mylib",
+    );
+    assert!(
+        shared.contains("[dry-run] cc -shared -fPIC ") && shared.contains("-o build/libmylib.so"),
+        "static_lib = false should build a shared library\n{shared}"
+    );
+    let default = dry_run(
+        dir.path(),
+        &mustfile.replace("{static_lib}", "true"),
+        "mylib",
+    );
+    assert!(
+        default.contains("[dry-run] ar rcs ") && default.contains("libmylib.a"),
+        "static_lib = true should build a static library\n{default}"
+    );
+}
+
 #[test]
 fn test_multi_target_expansion() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -660,20 +1040,20 @@ script = "echo building for target"
     );
 }
 
-#[test]
-fn test_c_bin_recipe_local() {
-    // Skip if no C compiler available on host
-    let cc_available = std::process::Command::new("cc")
-        .arg("--version")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-        || std::process::Command::new("gcc")
+fn c_compiler_available() -> bool {
+    ["cc", "gcc"].iter().any(|compiler| {
+        std::process::Command::new(compiler)
             .arg("--version")
             .status()
             .map(|s| s.success())
-            .unwrap_or(false);
-    if !cc_available {
+            .unwrap_or(false)
+    })
+}
+
+#[test]
+fn test_c_bin_recipe_local() {
+    // Skip if no C compiler available on host
+    if !c_compiler_available() {
         eprintln!("skipping test_c_bin_recipe_local: no C compiler found");
         return;
     }
@@ -927,6 +1307,10 @@ script = "touch sentinel_file.txt"
     assert!(
         output.status.success(),
         "must build --dry-run should exit 0\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("[dry-run] would run: sh -c 'touch sentinel_file.txt'"),
+        "dry run should print the command it would run\nstdout: {stdout}"
     );
     assert!(
         !root.join("sentinel_file.txt").exists(),
