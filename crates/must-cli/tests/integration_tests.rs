@@ -994,6 +994,78 @@ package = "cli"
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn test_cross_is_started_with_the_process_environment() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let root = dir.path();
+    let record = root.join("cross-saw.txt");
+    let shim = root.join("bin");
+    std::fs::create_dir_all(&shim).unwrap();
+    must_core::write_executable(
+        &shim.join("cross"),
+        format!(
+            "#!/bin/sh\n{{ for arg; do printf 'arg %s\\n' \"$arg\"; done\nprintf 'PATH %s\\nHOME %s\\nDOCKER_HOST %s\\nCROSS_CONTAINER_OPTS %s\\n' \"$PATH\" \"$HOME\" \"$DOCKER_HOST\" \"$CROSS_CONTAINER_OPTS\"; }} > '{}'\n",
+            record.display()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Mustfile.toml"),
+        r#"[project]
+name = "crosstest"
+
+[recipe.cli]
+type    = "rust-bin"
+package = "cli"
+
+[recipe.cli.cross]
+"x86_64-unknown-linux-gnu" = { cross = "container" }
+"#,
+    )
+    .unwrap();
+
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let path = format!("{}:{}", shim.display(), std::env::var("PATH").unwrap());
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_must"))
+        .args([
+            "--file",
+            &root.join("Mustfile.toml").to_string_lossy(),
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "cli",
+        ])
+        .current_dir(root)
+        .env("PATH", &path)
+        .env("HOME", &home)
+        .env("DOCKER_HOST", "tcp://docker.example:2375")
+        .env("CROSS_CONTAINER_OPTS", "--network=host")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "the cross tool should have been run\n{text}"
+    );
+    let seen = std::fs::read_to_string(&record).unwrap_or_else(|e| {
+        panic!("the cross tool did not record what it was started with: {e}\n{text}")
+    });
+    assert_eq!(
+        seen,
+        format!(
+            "arg build\narg -p\narg cli\narg --target\narg x86_64-unknown-linux-gnu\nPATH {path}\nHOME {}\nDOCKER_HOST tcp://docker.example:2375\nCROSS_CONTAINER_OPTS --network=host\n",
+            home.display()
+        ),
+        "cross should see the environment must was started with"
+    );
+}
+
 #[test]
 fn test_zig_target_is_passed_to_zig() {
     let dir = tempfile::TempDir::new().unwrap();
