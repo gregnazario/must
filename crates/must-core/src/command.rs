@@ -197,19 +197,42 @@ pub fn write_executable(path: &Path, contents: &[u8]) -> Result<()> {
     std::fs::set_permissions(path, permissions).map_err(Error::Io)
 }
 
-/// Join an argument list for display, quoting arguments that are empty or
-/// contain whitespace.
+/// Join an argument list for display the way it would be typed in a POSIX
+/// shell: arguments that are empty or contain whitespace or a shell special
+/// character are double-quoted, and backslashes are kept as they are.
 pub fn display_args(args: &[String]) -> String {
     args.iter()
-        .map(|arg| {
-            if arg.is_empty() || arg.contains(char::is_whitespace) {
-                format!("{arg:?}")
-            } else {
-                arg.clone()
-            }
-        })
+        .map(|arg| quote_for_display(arg))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn quote_for_display(arg: &str) -> String {
+    fn special(c: char) -> bool {
+        c.is_whitespace() || matches!(c, '"' | '\\' | '$' | '`')
+    }
+    if !arg.is_empty() && !arg.contains(special) {
+        return arg.to_string();
+    }
+    let mut quoted = String::from("\"");
+    let mut rest = arg.chars().peekable();
+    while let Some(ch) = rest.next() {
+        match ch {
+            '"' | '$' | '`' => {
+                quoted.push('\\');
+                quoted.push(ch);
+            }
+            '\\' if rest
+                .peek()
+                .is_none_or(|next| matches!(next, '"' | '\\' | '$' | '`')) =>
+            {
+                quoted.push_str("\\\\")
+            }
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 #[cfg(test)]
@@ -334,6 +357,23 @@ mod tests {
     fn display_args_quotes_only_arguments_with_spaces() {
         let args = ["build", "-ldflags", "-s -w", ".", ""].map(String::from);
         assert_eq!(display_args(&args), "build -ldflags \"-s -w\" . \"\"");
+    }
+
+    #[test]
+    fn display_args_keeps_backslashes_and_escapes_shell_specials() {
+        let args = [
+            r"C:\Program Files\x",
+            "a\"b",
+            "a\\\"b",
+            r"C:\dir\",
+            "$HOME",
+            "it's",
+        ]
+        .map(String::from);
+        assert_eq!(
+            display_args(&args),
+            r#""C:\Program Files\x" "a\"b" "a\\\"b" "C:\dir\\" "\$HOME" it's"#
+        );
     }
 
     #[test]
